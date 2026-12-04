@@ -22,6 +22,9 @@ dark, or a dusty trail where the tarmac runs out.
   collisions
 - Bodywork that dents and deforms around impacts, plus engine and wheel damage
 - Seven cars with different power, grip and handling, and a paint shop
+- Wide gravel shoulders and forgiving verges, so leaving the tarmac is never a
+  one-way trip
+- Cruise control for long highway runs
 - Chase, far and hood cameras, day/night lighting, headlights, high beams and
   photo mode
 - Keyboard and gamepad controls, with an in-game settings menu
@@ -67,6 +70,7 @@ npm run package
 | Handbrake | `Space` |
 | Reset car | `R` |
 | Change camera | `C` |
+| Cruise control | `V` |
 | Headlights | `L` |
 | High beam | `Shift` |
 | Horn | `H` |

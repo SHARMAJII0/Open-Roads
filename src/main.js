@@ -116,6 +116,7 @@ let impactCooldown = 0;
 let shake = 0;
 let engineSmokeTimer = 0;
 let dustTimer = 0;
+const cruise = { active: false, target: 0 };
 let debugTimer = 0;
 let elapsed = 0;
 
@@ -502,6 +503,7 @@ function startDrive() {
   const begin = () => {
     disposePlayer();
     if (traffic) traffic.reset();
+    cruise.active = false;
 
     currentSpec = specById(save.car);
     currentPaint = save.paint;
@@ -594,6 +596,7 @@ function resumeGame() {
 function returnToMenu() {
   if (state === 'menu') return;
   state = 'menu';
+  cruise.active = false;
   if (player) {
     save.bestKm = Math.max(save.bestKm || 0, tripKm);
     persist(save);
@@ -689,7 +692,7 @@ document.addEventListener('fullscreenchange', () => {
 
 const BLOCK_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-  'Space', 'KeyR', 'KeyC', 'KeyL', 'KeyH', 'KeyM', 'KeyP', 'Escape', 'Enter', 'F11',
+  'Space', 'KeyR', 'KeyC', 'KeyV', 'KeyL', 'KeyH', 'KeyM', 'KeyP', 'Escape', 'Enter', 'F11',
 ]);
 
 window.addEventListener('keydown', (e) => {
@@ -722,6 +725,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyR' && !e.repeat) { resetCar(true); return; }
   if (e.code === 'KeyC' && !e.repeat) {
     cycleCamera();
+    return;
+  }
+  if (e.code === 'KeyV' && !e.repeat) {
+    toggleCruise();
     return;
   }
   if (e.code === 'KeyL' && !e.repeat) {
@@ -982,6 +989,23 @@ function simulate(dt) {
     handbrake: raw.handbrake,
   };
 
+  // Cruise control: hold a set speed until the driver touches the pedals.
+  if (cruise.active && !demo.active) {
+    if (raw.throttle > 0.02 || raw.brake > 0.02 || raw.handbrake || player.destroyed) {
+      cruise.active = false;
+    } else {
+      const kmh = Math.abs(player.speed) * 3.6;
+      const err = cruise.target - kmh;
+      if (err > 1.2) {
+        controls.throttle = Math.max(controls.throttle, clamp(0.18 + err * 0.03, 0.18, 0.9));
+      } else if (err < -1.2) {
+        controls.brake = Math.max(controls.brake, clamp(-err * 0.022, 0.06, 0.55));
+      } else {
+        controls.throttle = Math.max(controls.throttle, 0.10);
+      }
+    }
+  }
+
   const p = player.position;
   if (traffic) {
     traffic.update(dt, p, Boolean(sky && sky.night > 0.42), player.body.linvel());
@@ -1130,6 +1154,7 @@ function processContacts() {
 
 function resetCar(showMessage) {
   if (!player) return;
+  cruise.active = false;
   const p = player.position;
   const spot = nearestRoadPoint(p.x, p.z);
   player.revive();
@@ -1141,6 +1166,20 @@ function resetCar(showMessage) {
   player.upsideDownTime = 0;
   updateDriveCamera(0.016, true);
   if (showMessage) ui.toast('Vehicle reset', 1.5);
+}
+
+function toggleCruise() {
+  if (!player || state !== 'playing') return;
+  if (cruise.active) {
+    cruise.active = false;
+    ui.toast('Cruise off', 1.2);
+    return;
+  }
+  const kmh = Math.abs(player.speed) * 3.6;
+  const top = (player.spec?.topSpeed ?? 160) * 0.86;
+  cruise.target = clamp(kmh < 25 ? 55 : kmh, 25, top);
+  cruise.active = true;
+  ui.toast('Cruise ' + Math.round(cruise.target) + ' km/h', 1.6);
 }
 
 function nearestRoadPoint(x, z) {
@@ -1338,6 +1377,7 @@ function updateVisuals(dt) {
     heading: player.heading,
     traffic: trafficDots,
     quality: save.quality,
+    cruise: cruise.active ? cruise.target : 0,
   });
 
   if (audio) {
@@ -1492,6 +1532,7 @@ window.__openroads = {
       heading: player ? +player.heading.toFixed(2) : null,
       demo: demo.active,
       traffic: traffic ? traffic.cars.length : 0,
+      cruise: cruise.active ? +cruise.target.toFixed(0) : 0,
     };
   },
   startDrive,

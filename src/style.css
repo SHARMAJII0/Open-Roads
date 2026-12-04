@@ -458,6 +458,9 @@ html, body {
   display: inline-block;
 }
 .ico.road { background: #9fb0c2; box-shadow: none; width: 10px; height: 4px; border-radius: 1px; }
+.pill.cruise { display: none; color: #c9f7dd; border-color: rgba(93, 220, 138, 0.34); background: rgba(10, 30, 20, 0.62); }
+.pill.cruise.on { display: inline-flex; }
+.pill.cruise .ico { background: #5ddc8a; box-shadow: 0 0 9px rgba(93, 220, 138, 0.75); }
 
 .minimap-wrap {
   position: absolute;

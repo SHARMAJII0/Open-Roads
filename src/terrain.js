@@ -127,11 +127,12 @@ export class Terrain {
 
   _buildHeights() {
     const { n, row, half, step } = this;
-    // The road bed is carved well below the visible tarmac. At 5 m heightfield
-    // resolution a shallow carve lets terrain triangles poke through the road
-    // on bends, which used to feel like invisible collisions.
-    const inner = 8.6;
-    const outer = 29;
+    // The road bed is carved below the visible tarmac so the heightfield can
+    // never poke through the ribbon on bends. The inner radius must match the
+    // gravel apron in roads.js: the apron lands exactly on this carved shelf,
+    // which turns the old vertical kerb into a slope the car can climb.
+    const inner = 9.0;
+    const outer = 31;
     const carve = 0.42;
     const heights = this.heights;
     const dists = this.roadDist;

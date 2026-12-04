@@ -70,7 +70,8 @@ const readme = `OPEN ROADS
 
 My dream real-life driving game: pick a car, pick a road, and just drive through a
 world that feels alive. Four themed open worlds, live traffic, real collisions and
-visible body damage, built with Three.js and Rapier physics.
+visible body damage, built with Three.js and Rapier physics. Wide gravel shoulders
+and forgiving verges mean you can always rejoin the road.
 
 MAPS
 ----
@@ -86,6 +87,7 @@ S / Down        Brake / reverse
 A D / Left Right  Steer
 Space           Handbrake
 C               Change camera
+V               Cruise control
 R               Repair and reset car
 L               Headlights
 Shift           High beam

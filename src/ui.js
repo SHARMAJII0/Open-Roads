@@ -79,6 +79,7 @@ export class UI {
     this.sysBody = $('sys-body');
     this.pillTime = $('pill-time');
     this.pillSurface = $('pill-surface');
+    this.pillCruise = $('pill-cruise');
     this.hint = $('hint');
     this.centerMsg = $('center-msg');
     this.toastEl = $('toast');
@@ -583,6 +584,12 @@ export class UI {
 
     this.pillSurface.querySelector('span').textContent = state.surface || 'ASPHALT';
     this.pillTime.querySelector('span').textContent = state.timeLabel || this._timeLabel;
+    if (this.pillCruise) {
+      this.pillCruise.classList.toggle('on', state.cruise > 0);
+      if (state.cruise > 0) {
+        this.pillCruise.querySelector('span').textContent = 'CRUISE ' + Math.round(state.cruise);
+      }
+    }
 
     const p = state.position;
     this.mapCoords.textContent = `${p.x.toFixed(0)}, ${p.z.toFixed(0)}`;

@@ -11,6 +11,14 @@ import { createRoadTextures, loadTexture } from './textures.js';
 // -----------------------------------------------------------------------------
 
 export const ROAD_HALF = 4.3;
+// A wide, gently sloped gravel apron runs from the tarmac edge down to the
+// terrain. The old build had a ~0.5 m vertical kerb, which meant a car that
+// dropped a wheel off the road could not climb back up. This apron exists in
+// both the rendered geometry and the road collider, so the transition is
+// seamless in both directions.
+export const SHOULDER_INNER = ROAD_HALF - 0.06;
+export const SHOULDER_OUTER = ROAD_HALF + 4.7;
+export const SHOULDER_DROP = 0.42;
 const RAIL_SECTIONS = [
   [0.045, 0.105],
   [0.285, 0.355],
@@ -170,24 +178,26 @@ class Road {
       const v = s.at / 14;
       topUv.push(0, v, 1, v);
 
-      // vertical kerb faces
+      // A very short asphalt lip hides the seam between the ribbon and apron.
       for (let side = 0; side < 2; side++) {
         const px = side === 0 ? ax : bx;
         const pz = side === 0 ? az : bz;
-        sidePos[side].push(px, y, pz, px, s.e - 0.55, pz);
+        sidePos[side].push(px, y, pz, px, s.e + 0.012, pz);
         sideUv[side].push(0, s.at / 4, 1, s.at / 4);
       }
 
-      // gravel shoulder ribbons
-      const inner = ROAD_HALF - 0.05;
-      const outer = ROAD_HALF + 2.1;
+      // Gravel shoulder ribbons: a wide ramp, not a kerb, so the car can drive
+      // back onto the road from the verge without needing a ramp or a reset.
       for (let side = 0; side < 2; side++) {
         const sign = side === 0 ? 1 : -1;
-        const ix = s.x + nx * inner * sign;
-        const iz = s.z + nz * inner * sign;
-        const ox = s.x + nx * outer * sign;
-        const oz = s.z + nz * outer * sign;
-        shoulderPos[side].push(ix, s.e + 0.035 + lift, iz, ox, s.e - 0.34, oz);
+        const ix = s.x + nx * SHOULDER_INNER * sign;
+        const iz = s.z + nz * SHOULDER_INNER * sign;
+        const ox = s.x + nx * SHOULDER_OUTER * sign;
+        const oz = s.z + nz * SHOULDER_OUTER * sign;
+        shoulderPos[side].push(
+          ix, s.e + 0.045 + lift, iz,
+          ox, s.e - SHOULDER_DROP, oz
+        );
         shoulderUv[side].push(0, s.at / 5, 1, s.at / 5);
       }
     }
@@ -326,9 +336,16 @@ export class RoadNetwork {
     const verts = [];
     const indices = [];
     let offset = 0;
+    // Tarmac and the gravel aprons share one trimesh. Including the aprons is
+    // what makes the verge drivable: without it the only collider near the
+    // road edge is the heightfield, half a metre below the tarmac.
+    const meshes = [];
     for (const road of this.roads) {
-      if (!road.mesh) continue;
-      const geo = road.mesh.geometry;
+      if (road.mesh) meshes.push(road.mesh);
+      for (const m of road.shoulderMeshes) meshes.push(m);
+    }
+    for (const mesh of meshes) {
+      const geo = mesh.geometry;
       const pos = geo.attributes.position.array;
       const index = geo.index.array;
       for (let i = 0; i < pos.length; i++) verts.push(pos[i]);

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { clamp, lerp, damp } from './util.js';
+import { clamp, lerp, damp, smoothstep } from './util.js';
 import { createGlowTexture, createShadowTexture } from './textures.js';
 
 // -----------------------------------------------------------------------------
@@ -134,39 +134,94 @@ function makePaintMaterial(color) {
   const c = new THREE.Color(color);
   const mat = new THREE.MeshPhysicalMaterial({
     color: c,
-    metalness: 0.52,
-    roughness: 0.26,
+    metalness: 0.36,
+    roughness: 0.30,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.055,
-    envMapIntensity: 1.35,
+    clearcoatRoughness: 0.045,
+    envMapIntensity: 1.5,
+    sheen: 0.25,
+    sheenRoughness: 0.6,
+    sheenColor: new THREE.Color(0xffffff),
   });
-  mat.customProgramCacheKey = () => 'openroads-car-paint';
+  mat.customProgramCacheKey = () => 'openroads-car-paint-v2';
   mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = 'varying vec3 vCarPos;\n' + shader.vertexShader.replace(
+    shader.vertexShader = `attribute float aGlass;
+      attribute float aTrim;
+      varying vec3 vCarPos;
+      varying float vGlass;
+      varying float vTrim;
+    ` + shader.vertexShader.replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\n  vCarPos = position;'
+      `#include <begin_vertex>
+      vCarPos = position;
+      vGlass = aGlass;
+      vTrim = aTrim;`
     );
-    shader.fragmentShader = 'varying vec3 vCarPos;\n' + shader.fragmentShader.replace(
+    shader.fragmentShader = `varying vec3 vCarPos;
+      varying float vGlass;
+      varying float vTrim;
+    ` + shader.fragmentShader.replace(
       '#include <color_fragment>',
       `#include <color_fragment>
-      float carGlass = smoothstep(0.78, 0.90, vCarPos.y);
-      float carRocker = smoothstep(0.30, 0.12, vCarPos.y) * 0.85;
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.010, 0.016, 0.024), carGlass);
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.018, 0.019, 0.021), carRocker);
-      float flake = fract(sin(dot(floor(vCarPos * 190.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-      diffuseColor.rgb *= 0.965 + flake * 0.07 * (1.0 - carGlass);`
+      float glassMask = clamp(vGlass, 0.0, 1.0);
+      float trimMask = clamp(vTrim, 0.0, 1.0) * (1.0 - glassMask);
+      // Tinted glazing with a faint blue-green cast.
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.008, 0.014, 0.021), glassMask);
+      // Matte black sills, bumpers, grilles and wheel-arch trim.
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.020, 0.021, 0.023), trimMask);
+      // Fine metallic flake in the paint only.
+      float flake = fract(sin(dot(floor(vCarPos * 210.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+      diffuseColor.rgb *= 0.972 + flake * 0.055 * (1.0 - glassMask);`
     ).replace(
       '#include <roughnessmap_fragment>',
       `#include <roughnessmap_fragment>
-      roughnessFactor = mix(roughnessFactor, 0.055, carGlass);
-      roughnessFactor = mix(roughnessFactor, 0.7, carRocker);`
+      roughnessFactor = mix(roughnessFactor, 0.045, glassMask);
+      roughnessFactor = mix(roughnessFactor, 0.78, trimMask);`
     ).replace(
       '#include <metalnessmap_fragment>',
       `#include <metalnessmap_fragment>
-      metalnessFactor = mix(metalnessFactor, 0.25, carGlass);`
+      metalnessFactor = mix(metalnessFactor, 0.30, glassMask);
+      metalnessFactor = mix(metalnessFactor, 0.04, trimMask);`
     );
   };
   return mat;
+}
+
+/**
+ * Build visible headlamp and tail-lamp lenses from the model bounds. The source
+ * GLBs only contain an empty "glow" node, so previously the cars had no lamps
+ * at all until the additive sprite faded in at night.
+ */
+function createLampCluster(model) {
+  const group = new THREE.Group();
+  group.name = 'car-lamps';
+  const height = Math.max(0.2, model.max.y - model.min.y);
+  const lampY = model.min.y + height * 0.36;
+  const zOff = model.size.z * 0.30;
+  const headGeo = new THREE.BoxGeometry(0.07, 0.11, Math.min(0.46, model.size.z * 0.24));
+  const tailGeo = new THREE.BoxGeometry(0.06, 0.12, Math.min(0.52, model.size.z * 0.27));
+  const headMat = new THREE.MeshStandardMaterial({
+    color: 0xd9e2e6, emissive: 0xfff0ca, emissiveIntensity: 0.20,
+    roughness: 0.16, metalness: 0.25,
+  });
+  const tailMat = new THREE.MeshStandardMaterial({
+    color: 0x3a0906, emissive: 0xff1a0c, emissiveIntensity: 0.35,
+    roughness: 0.22, metalness: 0.15,
+  });
+  for (const sign of [-1, 1]) {
+    const head = new THREE.Mesh(headGeo, headMat);
+    head.position.set(model.max.x - 0.02, lampY, sign * zOff);
+    head.castShadow = false;
+    head.receiveShadow = false;
+    group.add(head);
+
+    const tail = new THREE.Mesh(tailGeo, tailMat);
+    tail.position.set(model.min.x + 0.02, lampY, sign * zOff);
+    tail.castShadow = false;
+    tail.receiveShadow = false;
+    group.add(tail);
+  }
+  return { group, headMat, tailMat, headGeo, tailGeo };
 }
 
 function makeWheelMaterial() {
@@ -191,11 +246,18 @@ function accentMaterial(kind) {
   if (kind === 'marker') {
     return new THREE.MeshBasicMaterial({ color: 0x7a5c25, toneMapped: false });
   }
+  if (kind === 'plate') {
+    return new THREE.MeshStandardMaterial({
+      color: 0xd7d8cf, metalness: 0.05, roughness: 0.55,
+      emissive: 0x111111, emissiveIntensity: 0.1,
+    });
+  }
   return new THREE.MeshStandardMaterial({ color: 0x1b1d20, metalness: 0.7, roughness: 0.35 });
 }
 
 function accentKind(name) {
   const n = name.toLowerCase();
+  if (n.includes('plate')) return 'plate';
   if (n.includes('headlight')) return 'headlight';
   if (n.includes('brake') || n.includes('rear')) return 'brake';
   if (n.includes('reverse')) return 'reverse';
@@ -263,7 +325,10 @@ export class CarAssets {
         bodyScore = 1e9;
         continue;
       }
-      if (name.includes('glow') || name.includes('plates') || name.includes('_map')) {
+      // Glow nodes are only point stubs in the source assets. Ignore them:
+      // real lamp lenses and light sprites are generated from the body bounds.
+      if (name.includes('glow')) continue;
+      if (name.includes('plates') || name.includes('_map')) {
         accents.push({ mesh, kind: accentKind(name) });
       }
     }
@@ -277,7 +342,48 @@ export class CarAssets {
     const min = box.min.clone();
     const max = box.max.clone();
 
+    this._bakeSurfaceMasks(body, min, max);
     return { body, accents, center, size, min, max, lod: bodyScore, source: gltf.scene };
+  }
+
+  /**
+   * The GLB bodies ship without materials, so the paint shader has to decide
+   * which triangles are glass and which are black trim. Baking two smooth
+   * masks from vertex height and surface normal gives proper side windows,
+   * windscreens and bumpers instead of the old "everything above the doors is
+   * black" look.
+   */
+  _bakeSurfaceMasks(mesh, min, max) {
+    const geo = mesh.geometry;
+    if (!geo || geo.userData.openroadsMasks) return;
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const pos = geo.attributes.position;
+    const nor = geo.attributes.normal;
+    const count = pos.count;
+    const height = Math.max(0.001, max.y - min.y);
+    const glass = new Float32Array(count);
+    const trim = new Float32Array(count);
+
+    for (let i = 0; i < count; i++) {
+      const y = pos.getY(i);
+      const ny = Math.abs(nor.getY(i));
+      const t = clamp((y - min.y) / height, 0, 1);
+      // 0 for a horizontal panel, 1 for a vertical panel.
+      const side = 1 - clamp(ny, 0, 1);
+
+      // Side glass and windscreens: upper half of the body and not facing up.
+      let g = smoothstep(0.50, 0.64, t) * smoothstep(0.18, 0.62, side);
+      // Never turn the roof or the top of the boot into glass.
+      g *= 1 - smoothstep(0.86, 0.98, t) * smoothstep(0.55, 0.92, ny);
+      glass[i] = clamp(g, 0, 1);
+
+      // Bumpers, sills and wheel-arch surrounds.
+      trim[i] = smoothstep(0.19, 0.055, t);
+    }
+
+    geo.setAttribute('aGlass', new THREE.BufferAttribute(glass, 1));
+    geo.setAttribute('aTrim', new THREE.BufferAttribute(trim, 1));
+    geo.userData.openroadsMasks = true;
   }
 }
 
@@ -373,6 +479,10 @@ export class PlayerVehicle {
       this.bodyGroup.add(m);
       this.accentMeshes.push(m);
     }
+
+    // Visible lamp lenses (the source GLBs only have empty glow nodes).
+    this.lamps = createLampCluster(model);
+    this.bodyGroup.add(this.lamps.group);
 
     // Body sits so its lowest point is `clearance` above the ground.
     const clearance = spec.clearance;
@@ -576,6 +686,9 @@ export class PlayerVehicle {
     }
     const opacity = lit ? (this.highBeam ? 1 : 0.95) : 0;
     for (const s of this.headlightSprites) s.material.opacity = opacity;
+    if (this.lamps) {
+      this.lamps.headMat.emissiveIntensity = lit ? (this.highBeam ? 2.4 : 1.4) : 0.18;
+    }
   }
 
   powerFactor() {
@@ -818,6 +931,9 @@ export class PlayerVehicle {
     for (const s of this.taillightSprites) {
       s.material.opacity = this.braking ? 0.85 : 0.16;
     }
+    if (this.lamps) {
+      this.lamps.tailMat.emissiveIntensity = this.braking ? 2.3 : (this.headlightsOn || this.highBeam ? 0.7 : 0.28);
+    }
 
     if (this.needsNormalUpdate) {
       this._normalTimer++;
@@ -839,6 +955,12 @@ export class PlayerVehicle {
     for (const m of this.accentMeshes) m.material?.dispose?.();
     for (const s of this.headlightSprites) s.material?.dispose?.();
     for (const s of this.taillightSprites) s.material?.dispose?.();
+    if (this.lamps) {
+      this.lamps.headMat?.dispose?.();
+      this.lamps.tailMat?.dispose?.();
+      this.lamps.headGeo?.dispose?.();
+      this.lamps.tailGeo?.dispose?.();
+    }
     this.wheelMaterial?.dispose?.();
     // Wheel geometry is shared with the asset library and stays loaded.
   }
@@ -934,6 +1056,9 @@ export function buildStaticCar(assets, spec, paint, opts = {}) {
     accents.push(m);
   }
 
+  const lamps = createLampCluster(model);
+  bodyGroup.add(lamps.group);
+
   bodyGroup.position.set(
     -model.center.x,
     -0.60 + spec.clearance - model.min.y,
@@ -998,14 +1123,24 @@ export function buildStaticCar(assets, spec, paint, opts = {}) {
     bodyMesh: body,
     wheels,
     sprites,
+    lamps,
     setPaint(color) {
       body.material.color.set(color);
+    },
+    setNight(night) {
+      if (!lamps) return;
+      lamps.headMat.emissiveIntensity = night ? 1.35 : 0.18;
+      lamps.tailMat.emissiveIntensity = night ? 0.85 : 0.30;
     },
     dispose() {
       group.parent?.remove(group);
       body.material?.dispose?.();
       for (const m of accents) m.material?.dispose?.();
       for (const s of sprites) s.material?.dispose?.();
+      lamps.headMat?.dispose?.();
+      lamps.tailMat?.dispose?.();
+      lamps.headGeo?.dispose?.();
+      lamps.tailGeo?.dispose?.();
       group.traverse((o) => {
         if (o.isMesh && o.userData.carShadow) {
           o.geometry?.dispose?.();

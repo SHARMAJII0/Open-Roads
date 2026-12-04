@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mulberry32, clamp, smoothstep } from './util.js';
-import { createGrassTexture } from './textures.js';
-import { ROAD_HALF } from './roads.js';
+import {
+  createGrassTexture, createStuccoTexture, createRoofTexture, createRockTexture,
+} from './textures.js';
+import { ROAD_HALF, SHOULDER_INNER, SHOULDER_OUTER, SHOULDER_DROP } from './roads.js';
 
 // -----------------------------------------------------------------------------
 // Static scenery: instanced trees, rocks, guard rails, posts and a hamlet.
@@ -20,6 +22,25 @@ function colorize(geo, r, g, b) {
   }
   ni.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return ni;
+}
+
+/** Per-vertex colour variation so low-poly foliage and stone stop looking flat. */
+function weatherGeometry(geo, amount = 0.18, hue = 0.06) {
+  const pos = geo.attributes.position;
+  const col = geo.attributes.color;
+  if (!pos || !col) return geo;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const h = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+    const n = h - Math.floor(h);
+    const f = 1 - amount + n * amount * 2;
+    const warm = 1 + (n - 0.5) * hue;
+    col.setXYZ(i, col.getX(i) * f * warm, col.getY(i) * f, col.getZ(i) * f / warm);
+  }
+  col.needsUpdate = true;
+  return geo;
 }
 
 function treeGeometry(kind) {
@@ -75,6 +96,7 @@ function treeGeometry(kind) {
   const merged = mergeGeometries(parts, false);
   merged.computeVertexNormals();
   merged.computeBoundingSphere();
+  weatherGeometry(merged, 0.17, 0.10);
   return merged;
 }
 
@@ -95,6 +117,14 @@ function rockGeometry(seed) {
     }
     pos.setXYZ(i, x * s, y * s * 0.82, z * s);
   }
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const n = 0.78 + rng() * 0.34;
+    colors[i * 3] = n;
+    colors[i * 3 + 1] = n * 0.99;
+    colors[i * 3 + 2] = n * 0.95;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
   return geo;
@@ -124,6 +154,17 @@ function buildHamlet({ group, world, roads, terrain, staticBody, windowMaterials
   const nz = end.tx;
   const wallColors = [0xc7bfae, 0xb9a98e, 0xa9b0b2, 0xcbb598, 0x9d9382];
   const roofColors = [0x5b3f31, 0x3f4147, 0x6b3b2d, 0x474f45, 0x4a3a31];
+  const stucco = createStuccoTexture();
+  const roofTex = createRoofTexture();
+  const wallMats = wallColors.map((color) => new THREE.MeshStandardMaterial({
+    color, map: stucco, roughness: 0.9, metalness: 0.0, envMapIntensity: 0.10,
+  }));
+  const roofMats = roofColors.map((color) => new THREE.MeshStandardMaterial({
+    color, map: roofTex, roughness: 0.82, metalness: 0.0,
+  }));
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xe4ddca, roughness: 0.72 });
+  const doorMat = new THREE.MeshStandardMaterial({ color: 0x4b3423, roughness: 0.7 });
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x6b655b, roughness: 0.95 });
   const houseCount = 7;
   for (let i = 0; i < houseCount; i++) {
     const along = -18 - i * 21;
@@ -142,15 +183,19 @@ function buildHamlet({ group, world, roads, terrain, staticBody, windowMaterials
     house.rotation.y = yaw + (side > 0 ? 0 : Math.PI) + (i % 2 ? Math.PI : 0);
     group.add(house);
 
-    const wallMat = new THREE.MeshStandardMaterial({ color: wallColors[i % wallColors.length], roughness: 0.88 });
-    const walls = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+    const walls = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMats[i % wallMats.length]);
     walls.position.y = h / 2;
     walls.castShadow = true;
     walls.receiveShadow = true;
     house.add(walls);
 
-    const roofMat = new THREE.MeshStandardMaterial({ color: roofColors[i % roofColors.length], roughness: 0.8 });
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.72, 2.2, 4), roofMat);
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.22, 0.5, d + 0.22), stoneMat);
+    plinth.position.y = 0.24;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    house.add(plinth);
+
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.72, 2.2, 4), roofMats[i % roofMats.length]);
     roof.position.y = h + 1.1;
     roof.rotation.y = Math.PI / 4;
     roof.scale.set(1, 1, d / w);
@@ -158,13 +203,40 @@ function buildHamlet({ group, world, roads, terrain, staticBody, windowMaterials
     roof.receiveShadow = true;
     house.add(roof);
 
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.5, 0.62), stoneMat);
+    chimney.position.set(w * 0.28, h + 1.55, -d * 0.18);
+    chimney.castShadow = true;
+    house.add(chimney);
+
+    const door = new THREE.Mesh(new THREE.PlaneGeometry(1.16, 2.05), doorMat);
+    door.position.set(w * 0.06, 1.12, d / 2 + 0.02);
+    house.add(door);
+
     const windowMat = new THREE.MeshBasicMaterial({ color: 0x2a2a2a });
     windowMaterials.push(windowMat);
-    for (const sx of [-1, 1]) {
-      const win = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.1), windowMat);
-      win.position.set(sx * w * 0.24, h * 0.58, d / 2 + 0.015);
-      house.add(win);
-    }
+
+    const addWindow = (px, py, pz, ry = 0) => {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.48, 1.3, 0.10), trimMat);
+      frame.position.set(px, py, pz);
+      frame.rotation.y = ry;
+      house.add(frame);
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.24, 1.06), windowMat);
+      pane.position.set(px, py, pz + (Math.abs(ry) < 0.1 ? 0.06 : 0));
+      pane.rotation.y = ry;
+      if (Math.abs(ry) > 0.1) {
+        pane.position.x += Math.sign(px) * 0.06;
+      }
+      house.add(pane);
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.10, 0.22), trimMat);
+      sill.position.set(px, py - 0.68, pz + (Math.abs(ry) < 0.1 ? 0.06 : 0));
+      sill.rotation.y = ry;
+      house.add(sill);
+    };
+
+    addWindow(-w * 0.24, h * 0.6, d / 2 + 0.015);
+    addWindow(w * 0.26, h * 0.6, d / 2 + 0.015);
+    addWindow(-w / 2 - 0.015, h * 0.6, d * 0.18, -Math.PI / 2);
+    addWindow(w / 2 + 0.015, h * 0.6, -d * 0.16, Math.PI / 2);
 
     const q = { x: 0, y: Math.sin(house.rotation.y / 2), z: 0, w: Math.cos(house.rotation.y / 2) };
     world.createCollider(
@@ -212,25 +284,40 @@ function buildCityBlocks({ group, world, roads, terrain, spawn, staticBody, wind
 
   const boxGeo = new THREE.BoxGeometry(1, 1, 1);
   boxGeo.translate(0, 0.5, 0);
-  const wallMat = new THREE.MeshStandardMaterial({ roughness: 0.84, metalness: 0.14 });
+  const stucco = createStuccoTexture();
+  const wallMat = new THREE.MeshStandardMaterial({
+    map: stucco, roughness: 0.84, metalness: 0.14, envMapIntensity: 0.35,
+  });
   const walls = new THREE.InstancedMesh(boxGeo, wallMat, list.length);
   walls.name = 'city-buildings';
   walls.castShadow = true;
   walls.receiveShadow = true;
   walls.instanceMatrix.setUsage(THREE.StaticDrawUsage);
 
+  const plinthGeo = new THREE.BoxGeometry(1, 1, 1);
+  plinthGeo.translate(0, 0.5, 0);
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x5c5e60, roughness: 0.9, metalness: 0.08 });
+  const plinths = new THREE.InstancedMesh(plinthGeo, stoneMat, list.length);
+  plinths.name = 'city-plinths';
+  plinths.castShadow = true;
+  plinths.receiveShadow = true;
+
+  const capGeo = new THREE.BoxGeometry(1, 1, 1);
+  const capMat = new THREE.MeshStandardMaterial({ color: 0x6a6e70, roughness: 0.82, metalness: 0.12 });
+  const caps = new THREE.InstancedMesh(capGeo, capMat, list.length);
+  caps.name = 'city-parapets';
+  caps.castShadow = true;
+  caps.receiveShadow = true;
+
   const winGeo = new THREE.BoxGeometry(1, 1, 1);
   const winMat = new THREE.MeshBasicMaterial({ color: 0x151820, toneMapped: false });
   windowMaterials.push(winMat);
-  const windows = new THREE.InstancedMesh(winGeo, winMat, list.length * 6);
-  windows.name = 'city-windows';
-  windows.castShadow = false;
-  windows.receiveShadow = false;
 
+  const wallTones = [0x9aa0a4, 0xb0a79a, 0x7c868d, 0xa89c8d, 0x6f7a82, 0xc0b6a8];
   const dummy = new THREE.Object3D();
   const col = new THREE.Color();
-  const wallTones = [0x9aa0a4, 0xb0a79a, 0x7c868d, 0xa89c8d, 0x6f7a82, 0xc0b6a8];
-  let wi = 0;
+  const windowSpots = [];
+  const roofSpots = [];
 
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
@@ -243,18 +330,52 @@ function buildCityBlocks({ group, world, roads, terrain, spawn, staticBody, wind
     col.offsetHSL((rng() - 0.5) * 0.03, 0, (rng() - 0.5) * 0.12);
     walls.setColorAt(i, col);
 
-    // Three horizontal window bands on the two long faces.
-    const rows = 3;
-    for (let face = 0; face < 2; face++) {
-      const zOff = (face === 0 ? 1 : -1) * (b.d / 2 + 0.04);
-      for (let row = 0; row < rows; row++) {
-        const yy = b.y + b.h * (0.26 + row * 0.22);
-        dummy.position.set(b.x, yy, b.z + zOff);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(b.w * 0.74, 0.62, 0.06);
-        dummy.updateMatrix();
-        windows.setMatrixAt(wi++, dummy.matrix);
+    dummy.position.set(b.x, b.y - 0.02, b.z);
+    dummy.scale.set(b.w + 0.34, 1.0, b.d + 0.34);
+    dummy.updateMatrix();
+    plinths.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(b.x, b.y + b.h - 0.18, b.z);
+    dummy.scale.set(b.w + 0.42, 0.42, b.d + 0.42);
+    dummy.updateMatrix();
+    caps.setMatrixAt(i, dummy.matrix);
+
+    // Real window grids on all four faces instead of one flat strip per floor.
+    const rows = clamp(Math.floor((b.h - 2.6) / 3.25), 2, 12);
+    const colsX = clamp(Math.round(b.w / 3.9), 2, 7);
+    const colsZ = clamp(Math.round(b.d / 3.9), 2, 7);
+    const y0 = 2.0;
+    const y1 = b.h - 1.35;
+    for (let r = 0; r < rows; r++) {
+      const ty = rows === 1 ? 0.5 : r / (rows - 1);
+      const y = b.y + y0 + (y1 - y0) * ty;
+      for (const face of [-1, 1]) {
+        const z = b.z + face * (b.d / 2 + 0.03);
+        for (let c = 0; c < colsX; c++) {
+          const tx = (c + 0.5) / colsX;
+          const x = b.x - b.w / 2 + 1.1 + (b.w - 2.2) * tx;
+          windowSpots.push({ x, y, z, sx: Math.min(2.1, (b.w - 2.2) / colsX * 0.56), sy: 1.42, sz: 0.06 });
+        }
+        const x = b.x + face * (b.w / 2 + 0.03);
+        for (let c = 0; c < colsZ; c++) {
+          const tz = (c + 0.5) / colsZ;
+          const zz = b.z - b.d / 2 + 1.1 + (b.d - 2.2) * tz;
+          windowSpots.push({ x, y, z: zz, sx: 0.06, sy: 1.42, sz: Math.min(2.1, (b.d - 2.2) / colsZ * 0.56) });
+        }
       }
+    }
+
+    const roofs = b.h > 10 ? 1 + (rng() < 0.5 ? 1 : 0) : (rng() < 0.5 ? 1 : 0);
+    for (let k = 0; k < roofs; k++) {
+      const rw = 1.6 + rng() * Math.min(5, b.w * 0.28);
+      const rd = 1.6 + rng() * Math.min(5, b.d * 0.28);
+      const rh = 1.2 + rng() * Math.min(2.6, b.h * 0.12);
+      roofSpots.push({
+        x: b.x + (rng() - 0.5) * (b.w - rw - 2),
+        y: b.y + b.h,
+        z: b.z + (rng() - 0.5) * (b.d - rd - 2),
+        w: rw, h: rh, d: rd,
+      });
     }
 
     world.createCollider(
@@ -265,12 +386,45 @@ function buildCityBlocks({ group, world, roads, terrain, spawn, staticBody, wind
     );
     buildingSpots.push({ x: b.x, z: b.z, r: Math.max(b.w, b.d) * 0.72 });
   }
-  windows.count = wi;
+
+  const windows = new THREE.InstancedMesh(winGeo, winMat, windowSpots.length);
+  windows.name = 'city-windows';
+  windows.castShadow = false;
+  windows.receiveShadow = false;
+  for (let i = 0; i < windowSpots.length; i++) {
+    const s = windowSpots[i];
+    dummy.position.set(s.x, s.y, s.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(s.sx, s.sy, s.sz);
+    dummy.updateMatrix();
+    windows.setMatrixAt(i, dummy.matrix);
+    const v = 0.35 + rng() * 0.65;
+    col.setRGB(v, v * 0.94, v * 0.82);
+    windows.setColorAt(i, col);
+  }
+
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x70716f, roughness: 0.9, metalness: 0.12 });
+  const roofUnits = new THREE.InstancedMesh(capGeo, roofMat, roofSpots.length);
+  roofUnits.name = 'city-roof-units';
+  roofUnits.castShadow = true;
+  roofUnits.receiveShadow = true;
+  for (let i = 0; i < roofSpots.length; i++) {
+    const r = roofSpots[i];
+    dummy.position.set(r.x, r.y, r.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(r.w, r.h, r.d);
+    dummy.updateMatrix();
+    roofUnits.setMatrixAt(i, dummy.matrix);
+  }
+
   walls.instanceMatrix.needsUpdate = true;
   if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
+  plinths.instanceMatrix.needsUpdate = true;
+  caps.instanceMatrix.needsUpdate = true;
   windows.instanceMatrix.needsUpdate = true;
-  group.add(walls);
-  group.add(windows);
+  if (windows.instanceColor) windows.instanceColor.needsUpdate = true;
+  roofUnits.instanceMatrix.needsUpdate = true;
+  group.add(walls, plinths, caps, windows, roofUnits);
 }
 
 export function buildProps({ scene, world, roads, terrain, spawn, profile = null }) {
@@ -292,6 +446,7 @@ export function buildProps({ scene, world, roads, terrain, spawn, profile = null
     roughness: 0.93,
     metalness: 0,
     flatShading: true,
+    envMapIntensity: 0.12,
   });
   const treeGeos = [treeGeometry(0), treeGeometry(1), treeGeometry(2)];
   const TREE_TOTAL = cfg.trees ?? 1900;
@@ -364,10 +519,13 @@ export function buildProps({ scene, world, roads, terrain, spawn, profile = null
   // Rocks
   // -------------------------------------------------------------------------
   const rockMat = new THREE.MeshStandardMaterial({
-    color: 0x827d72,
+    color: 0xb2ab9e,
+    map: createRockTexture(),
+    vertexColors: true,
     roughness: 0.95,
     metalness: 0.02,
     flatShading: true,
+    envMapIntensity: 0.10,
   });
   const rockGeos = [rockGeometry(11), rockGeometry(29), rockGeometry(53)];
   const ROCK_TOTAL = cfg.rocks ?? 240;
@@ -557,9 +715,14 @@ export function buildProps({ scene, world, roads, terrain, spawn, profile = null
         if (pi >= count) break;
         const nx = -s.tz * sign;
         const nz = s.tx * sign;
-        const x = s.x + nx * (ROAD_HALF + 0.75);
-        const z = s.z + nz * (ROAD_HALF + 0.75);
-        const y = s.e;
+        const lateral = ROAD_HALF + 0.75;
+        const x = s.x + nx * lateral;
+        const z = s.z + nz * lateral;
+        // Sit on the gravel apron rather than hovering over it.
+        const drop = SHOULDER_DROP * clamp(
+          (lateral - SHOULDER_INNER) / (SHOULDER_OUTER - SHOULDER_INNER), 0, 1
+        );
+        const y = s.e - drop;
         const yaw = Math.atan2(s.tz, s.tx);
         dummy.position.set(x, y + 0.42, z);
         dummy.rotation.set(0, yaw, 0);
@@ -613,12 +776,21 @@ export function buildProps({ scene, world, roads, terrain, spawn, profile = null
     },
     dispose() {
       scene.remove(group);
+      const textures = new Set();
       group.traverse((o) => {
         if (o.isMesh) {
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const m of mats) {
+            if (!m) continue;
+            for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap']) {
+              if (m[key]) textures.add(m[key]);
+            }
+          }
           o.geometry?.dispose?.();
           if (o.material?.dispose) o.material.dispose();
         }
       });
+      for (const t of textures) t.dispose?.();
       try { world.removeRigidBody(staticBody); } catch (_) { /* already gone */ }
     },
   };

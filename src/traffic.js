@@ -361,6 +361,10 @@ class TrafficCar {
     for (let i = 0; i < this.visual.sprites.length; i++) {
       this.visual.sprites[i].material.opacity = i % 2 === 0 ? lightOpacity : night ? 0.35 : 0.1;
     }
+    if (this.visual.lamps) {
+      this.visual.lamps.headMat.emissiveIntensity = night ? 1.15 : 0.18;
+      this.visual.lamps.tailMat.emissiveIntensity = night ? 0.8 : 0.3;
+    }
   }
 
   dispose() {
@@ -422,6 +426,7 @@ export class TrafficSystem {
       for (let i = 0; i < car.visual.sprites.length; i++) {
         car.visual.sprites[i].material.opacity = i % 2 === 0 ? lightOpacity : night ? 0.35 : 0.1;
       }
+      car.visual.setNight?.(night);
     }
   }
 
