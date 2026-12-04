@@ -1,0 +1,13 @@
+﻿node_modules/
+dist/
+release_app/
+out/
+capture.png
+capture.log
+*.log
+.DS_Store
+Thumbs.db
+
+packaged_capture.png
+packaged_capture.log
+

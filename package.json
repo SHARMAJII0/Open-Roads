@@ -1,0 +1,22 @@
+{
+  "name": "open-roads",
+  "version": "1.0.0",
+  "description": "Open Roads - an open-world driving game with real collisions and vehicle damage",
+  "author": "Open Roads",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && electron electron/main.cjs",
+    "package": "node build.mjs && electron-packager release_app \"Open Roads\" --platform=win32 --arch=x64 --out=out --overwrite --asar --icon=build/icon.ico --app-version=1.0.0 --win32metadata.CompanyName=\"Open Roads\" --win32metadata.ProductName=\"Open Roads\""
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.6.1",
+    "esbuild": "^0.28.2"
+  }
+}

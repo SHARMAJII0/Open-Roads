@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+  <meta name="color-scheme" content="dark" />
+  <title>Open Roads</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div id="vignette"></div>
+  <div id="speedlines"></div>
+  <div id="flash"></div>
+  <div id="fade"></div>
+
+  <!-- ================= LOADING ================= -->
+  <div id="loading" class="screen">
+    <div class="loading-inner">
+      <div class="brand-mark small">OPEN<span>ROADS</span></div>
+      <div class="loading-title">Building the world</div>
+      <div class="loading-bar"><div id="loading-bar-fill"></div></div>
+      <div class="loading-row">
+        <span id="loading-status">Surveying terrain…</span>
+        <span id="loading-pct">0%</span>
+      </div>
+      <div class="loading-tip" id="loading-tip">Tip: Hold Space to handbrake into a drift.</div>
+    </div>
+  </div>
+
+  <!-- ================= MAIN MENU ================= -->
+  <div id="menu" class="screen hidden">
+    <div class="menu-panel">
+      <div class="brand">
+        <div class="brand-kicker">FREE ROAM / OPEN WORLD</div>
+        <div class="brand-mark">OPEN<span>ROADS</span></div>
+        <div class="brand-sub">Real roads. Real collisions. Real damage.</div>
+      </div>
+
+      <div class="menu-section">
+        <div class="section-label">CHOOSE YOUR CAR</div>
+        <div id="car-list" class="chip-row"></div>
+      </div>
+
+      <div class="menu-section two-col">
+        <div>
+          <div class="section-label">PAINT</div>
+          <div id="color-list" class="swatch-row"></div>
+        </div>
+        <div>
+          <div class="section-label">TIME OF DAY</div>
+          <div id="time-list" class="chip-row small"></div>
+        </div>
+      </div>
+
+      <div class="menu-section">
+        <div class="car-spec" id="car-spec">
+          <div><span>POWER</span><b id="spec-power">—</b></div>
+          <div><span>DRIVE</span><b id="spec-drive">—</b></div>
+          <div><span>TOP SPEED</span><b id="spec-speed">—</b></div>
+        </div>
+      </div>
+
+      <div class="menu-actions">
+        <button id="btn-play" class="btn btn-primary">
+          <span class="btn-label">START DRIVING</span>
+          <span class="btn-key">ENTER</span>
+        </button>
+        <button id="btn-controls" class="btn btn-ghost">CONTROLS</button>
+        <button id="btn-settings" class="btn btn-ghost">SETTINGS</button>
+        <button id="btn-quit" class="btn btn-quiet hidden">QUIT</button>
+      </div>
+
+      <div class="menu-footer">
+        <span id="menu-best">No drives yet</span>
+        <span class="dot">•</span>
+        <span>Three.js + Rapier physics</span>
+      </div>
+    </div>
+
+    <div class="menu-corner">
+      <div class="corner-line"></div>
+      <div>2.4 km open world</div>
+      <div>Live traffic · Destructible bodywork</div>
+    </div>
+  </div>
+
+  <!-- ================= HUD ================= -->
+  <div id="hud" class="hidden">
+    <div class="hud-top-left">
+      <div class="brand-mark tiny">OPEN<span>ROADS</span></div>
+      <div class="pill-row">
+        <div class="pill" id="pill-time"><i class="ico sun"></i><span>DAY</span></div>
+        <div class="pill" id="pill-surface"><i class="ico road"></i><span>ASPHALT</span></div>
+      </div>
+    </div>
+
+    <div class="minimap-wrap">
+      <div class="minimap-head"><span>MAP</span><span id="compass">N</span></div>
+      <canvas id="minimap" width="220" height="220"></canvas>
+      <div class="minimap-foot"><span id="map-coords">0, 0</span><span id="map-speed">0 km/h</span></div>
+    </div>
+
+    <div class="damage-panel">
+      <div class="damage-head"><span>VEHICLE DAMAGE</span><b id="damage-pct">0%</b></div>
+      <div class="damage-track"><div id="damage-fill"></div></div>
+      <div class="damage-systems">
+        <span id="sys-engine" class="ok">ENGINE</span>
+        <span id="sys-wheels" class="ok">WHEELS</span>
+        <span id="sys-body" class="ok">BODY</span>
+      </div>
+    </div>
+
+    <div class="speed-cluster">
+      <canvas id="speed-canvas" width="300" height="300"></canvas>
+      <div class="gear-badge"><span id="gear">N</span><small>GEAR</small></div>
+      <div class="speed-aux">
+        <div class="rpm-track"><div id="rpm-fill"></div></div>
+        <div class="speed-meta"><span id="speed-units">KM/H</span><span id="odometer">0.0 km</span></div>
+      </div>
+    </div>
+
+    <div class="hint" id="hint">
+      <span class="key">W A S D</span> drive
+      <span class="key">SPACE</span> handbrake
+      <span class="key">C</span> camera
+      <span class="key">R</span> reset
+      <span class="key">H</span> horn
+      <span class="key">ESC</span> pause
+    </div>
+
+    <div id="center-msg" class="center-msg"></div>
+    <div id="toast" class="toast"></div>
+    <div id="fps" class="fps">60</div>
+  </div>
+
+  <!-- ================= PAUSE ================= -->
+  <div id="pause" class="screen hidden">
+    <div class="modal">
+      <div class="modal-kicker">PAUSED</div>
+      <h2>Take a breath.</h2>
+      <div class="modal-actions">
+        <button id="btn-resume" class="btn btn-primary"><span class="btn-label">RESUME</span><span class="btn-key">ESC</span></button>
+        <button id="btn-pause-settings" class="btn btn-ghost">SETTINGS</button>
+        <button id="btn-pause-controls" class="btn btn-ghost">CONTROLS</button>
+        <button id="btn-pause-restart" class="btn btn-ghost">RETURN TO MENU</button>
+      </div>
+      <div class="modal-note" id="pause-stats"></div>
+    </div>
+  </div>
+
+  <!-- ================= SETTINGS ================= -->
+  <div id="settings" class="screen hidden">
+    <div class="modal wide">
+      <div class="modal-kicker">SETTINGS</div>
+      <h2>Make it yours.</h2>
+
+      <div class="setting-row">
+        <label>Graphics quality</label>
+        <div id="set-quality" class="seg">
+          <button data-value="low">LOW</button>
+          <button data-value="medium">MEDIUM</button>
+          <button data-value="high">HIGH</button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <label>Time of day</label>
+        <input id="set-time" type="range" min="0" max="100" value="38" />
+      </div>
+
+      <div class="setting-row">
+        <label>Master volume</label>
+        <input id="set-volume" type="range" min="0" max="100" value="70" />
+      </div>
+
+      <div class="setting-row">
+        <label>Camera</label>
+        <div id="set-camera" class="seg">
+          <button data-value="chase">CHASE</button>
+          <button data-value="far">FAR</button>
+          <button data-value="hood">HOOD</button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <label>Show FPS</label>
+        <div id="set-fps" class="seg">
+          <button data-value="off">OFF</button>
+          <button data-value="on">ON</button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <label>Fullscreen</label>
+        <div id="set-fullscreen" class="seg">
+          <button data-value="off">OFF</button>
+          <button data-value="on">ON</button>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btn-settings-close" class="btn btn-primary"><span class="btn-label">DONE</span><span class="btn-key">ESC</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= CONTROLS ================= -->
+  <div id="controls" class="screen hidden">
+    <div class="modal wide">
+      <div class="modal-kicker">CONTROLS</div>
+      <h2>Get comfortable.</h2>
+      <div class="controls-grid">
+        <div class="control-group">
+          <h3>DRIVING</h3>
+          <div class="control"><span><kbd>W</kbd><kbd>↑</kbd></span><b>Throttle</b></div>
+          <div class="control"><span><kbd>S</kbd><kbd>↓</kbd></span><b>Brake / reverse</b></div>
+          <div class="control"><span><kbd>A</kbd><kbd>D</kbd></span><b>Steer</b></div>
+          <div class="control"><span><kbd>SPACE</kbd></span><b>Handbrake</b></div>
+          <div class="control"><span><kbd>SHIFT</kbd></span><b>High beam</b></div>
+        </div>
+        <div class="control-group">
+          <h3>WORLD</h3>
+          <div class="control"><span><kbd>C</kbd></span><b>Change camera</b></div>
+          <div class="control"><span><kbd>R</kbd></span><b>Reset car</b></div>
+          <div class="control"><span><kbd>L</kbd></span><b>Headlights</b></div>
+          <div class="control"><span><kbd>H</kbd></span><b>Horn</b></div>
+          <div class="control"><span><kbd>M</kbd></span><b>Mute audio</b></div>
+          <div class="control"><span><kbd>ESC</kbd></span><b>Pause</b></div>
+        </div>
+        <div class="control-group">
+          <h3>MULTIMEDIA</h3>
+          <div class="control"><span><kbd>P</kbd></span><b>Photo mode (free look)</b></div>
+          <div class="control"><span><kbd>F11</kbd></span><b>Fullscreen</b></div>
+          <div class="control"><span><kbd>GAMEPAD</kbd></span><b>Steer / throttle / brake</b></div>
+        </div>
+      </div>
+      <div class="modal-note">Drag with the mouse in photo mode to orbit the car. Scroll to zoom.</div>
+      <div class="modal-actions">
+        <button id="btn-controls-close" class="btn btn-primary"><span class="btn-label">GOT IT</span><span class="btn-key">ESC</span></button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
