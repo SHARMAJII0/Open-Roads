@@ -198,8 +198,12 @@ html, body {
   width: min(590px, 50vw);
   margin-left: clamp(28px, 6vw, 120px);
   padding: clamp(18px, 4vh, 46px) 0;
+  max-height: 100vh;
+  overflow-y: auto;
+  scrollbar-width: none;
   animation: menuin 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
+.menu-panel::-webkit-scrollbar { display: none; }
 @keyframes menuin {
   from { opacity: 0; transform: translateY(16px); }
   to { opacity: 1; transform: none; }
@@ -227,6 +231,44 @@ html, body {
   letter-spacing: 0.3em;
   color: #7f8b99;
   margin-bottom: 10px;
+}
+.section-note {
+  float: right;
+  color: var(--amber);
+  font-size: 8.5px;
+  letter-spacing: 0.18em;
+}
+.map-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.map-row .chip {
+  min-width: 0;
+  padding: 10px 12px;
+  gap: 3px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.018));
+}
+.map-row .chip b {
+  font-family: 'Quantico', sans-serif;
+  font-size: 12.5px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  color: #e8eef5;
+}
+.map-row .chip small {
+  letter-spacing: 0.2em;
+  font-size: 8px;
+}
+.map-row .chip.active b { color: #fff; }
+.map-blurb {
+  margin-top: 9px;
+  min-height: 14px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  letter-spacing: 0.015em;
+  color: #8d98a5;
 }
 .chip-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .chip {

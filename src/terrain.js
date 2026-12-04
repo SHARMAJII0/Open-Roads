@@ -4,6 +4,7 @@ import {
   clamp, lerp, smoothstep, fbm, ridged, valueNoise,
 } from './util.js';
 import { createTerrainDetailTextures } from './textures.js';
+import { terrainPalette } from './maps.js';
 
 // -----------------------------------------------------------------------------
 // Terrain: procedural heightfield shared by the renderer and the physics world.
@@ -33,39 +34,48 @@ export function baseHeight(x, z) {
   return h - 4;
 }
 
-function terrainColor(x, z, h, slope, roadDist, out) {
+function terrainColor(profile, x, z, h, slope, roadDist, out) {
+  const pal = terrainPalette(profile);
   const g = valueNoise(x * 0.018 + 3.1, z * 0.018 - 7.7, 77);
   const g2 = fbm(x * 0.006, z * 0.006, 811, 3, 2.0, 0.5);
-  let r = lerp(0.30, 0.46, g) * lerp(0.85, 1.08, g2);
-  let gr = lerp(0.42, 0.55, g) * lerp(0.85, 1.06, g2);
-  let b = lerp(0.20, 0.28, g) * lerp(0.82, 1.02, g2);
+  const shade = lerp(0.86, 1.07, g2);
+
+  let r = lerp(pal.grassDark[0], pal.grassLight[0], g) * shade;
+  let gr = lerp(pal.grassDark[1], pal.grassLight[1], g) * shade;
+  let b = lerp(pal.grassDark[2], pal.grassLight[2], g) * shade;
 
   // Rock on steep faces.
-  const rockT = smoothstep(0.22, 0.52, slope);
+  const rockT = smoothstep(pal.rockSlope[0], pal.rockSlope[1], slope);
   const rockN = valueNoise(x * 0.05, z * 0.05, 99);
-  const rr = lerp(0.35, 0.5, rockN);
+  const rr = lerp(pal.rock[0] * 0.84, pal.rock[0] * 1.18, rockN);
+  const rg = lerp(pal.rock[1] * 0.84, pal.rock[1] * 1.18, rockN);
+  const rb = lerp(pal.rock[2] * 0.84, pal.rock[2] * 1.18, rockN);
   r = lerp(r, rr, rockT);
-  gr = lerp(gr, rr * 0.98, rockT);
-  b = lerp(b, rr * 0.92, rockT);
+  gr = lerp(gr, rg, rockT);
+  b = lerp(b, rb, rockT);
 
   // Dirt shoulder near roads.
   const dirtT = smoothstep(22, 7, roadDist);
-  r = lerp(r, 0.36, dirtT);
-  gr = lerp(gr, 0.30, dirtT);
-  b = lerp(b, 0.22, dirtT);
+  r = lerp(r, pal.dirt[0], dirtT);
+  gr = lerp(gr, pal.dirt[1], dirtT);
+  b = lerp(b, pal.dirt[2], dirtT);
 
   // Snow / bare pale rock high on the rim mountains.
-  const snowT = smoothstep(150, 260, h) * smoothstep(0.12, 0.42, slope + 0.2);
-  r = lerp(r, 0.86, snowT);
-  gr = lerp(gr, 0.90, snowT);
-  b = lerp(b, 0.93, snowT);
+  if (pal.snow) {
+    const snowT = smoothstep(pal.snow[0], pal.snow[1], h) * smoothstep(0.12, 0.42, slope + 0.2);
+    r = lerp(r, pal.snowColor[0], snowT);
+    gr = lerp(gr, pal.snowColor[1], snowT);
+    b = lerp(b, pal.snowColor[2], snowT);
+  }
 
   out[0] = r; out[1] = gr; out[2] = b;
 }
 
 export class Terrain {
-  constructor(roads) {
+  constructor(roads, profile = null) {
     this.roads = roads;
+    this.profile = profile;
+    this.baseHeightFn = profile?.heightFn || baseHeight;
     this.n = TERRAIN_SEGMENTS;
     this.size = WORLD_SIZE;
     this.half = WORLD_HALF;
@@ -117,8 +127,12 @@ export class Terrain {
 
   _buildHeights() {
     const { n, row, half, step } = this;
-    const inner = 6.2;
-    const outer = 27;
+    // The road bed is carved well below the visible tarmac. At 5 m heightfield
+    // resolution a shallow carve lets terrain triangles poke through the road
+    // on bends, which used to feel like invisible collisions.
+    const inner = 8.6;
+    const outer = 29;
+    const carve = 0.42;
     const heights = this.heights;
     const dists = this.roadDist;
 
@@ -127,12 +141,12 @@ export class Terrain {
       const base = col * row;
       for (let r = 0; r <= n; r++) {
         const z = -half + r * step;
-        const b = baseHeight(x, z);
+        const b = this.baseHeightFn(x, z);
         const near = this.roads.nearest(x, z);
         let h = b;
         if (near) {
           const t = smoothstep(outer, inner, near.d);
-          h = lerp(b, near.e - 0.18, t);
+          h = lerp(b, near.e - carve, t);
           dists[base + r] = near.d;
         } else {
           dists[base + r] = 999;
@@ -169,7 +183,7 @@ export class Terrain {
         const ny = 1 / Math.sqrt(1 + hx * hx + hz * hz);
         const slope = 1 - ny;
 
-        terrainColor(x, z, h, slope, dists[i], col3);
+        terrainColor(this.profile, x, z, h, slope, dists[i], col3);
         colors[i * 3] = col3[0];
         colors[i * 3 + 1] = col3[1];
         colors[i * 3 + 2] = col3[2];
@@ -203,6 +217,7 @@ export class Terrain {
     geo.computeBoundingSphere();
 
     const detail = createTerrainDetailTextures();
+    this.detail = detail;
 
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -230,10 +245,22 @@ export class Terrain {
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const desc = RAPIER.ColliderDesc
       .heightfield(this.n, this.n, this.heights, { x: WORLD_SIZE, y: 1, z: WORLD_SIZE })
-      .setFriction(0.92)
+      .setFriction(this.profile?.road?.dirt ? 0.86 : 0.92)
       .setRestitution(0.02);
     this.collider = world.createCollider(desc, body);
     this.body = body;
     return this.collider;
+  }
+
+  dispose() {
+    this.mesh?.parent?.remove(this.mesh);
+    this.mesh?.geometry?.dispose();
+    this.mesh?.material?.dispose?.();
+    if (this.detail) {
+      for (const key of ['map', 'normalMap']) this.detail[key]?.dispose?.();
+    }
+    this.mesh = null;
+    this.collider = null;
+    this.body = null;
   }
 }

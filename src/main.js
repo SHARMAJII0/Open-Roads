@@ -8,6 +8,7 @@ import { createEnvironment } from './environment.js';
 import { CarAssets, PlayerVehicle, buildStaticCar, CAR_SPECS, specById } from './car.js';
 import { TrafficSystem } from './traffic.js';
 import { buildProps } from './props.js';
+import { MAPS, mapById, mapExtent } from './maps.js';
 import { ParticleFX } from './particles.js';
 import { AudioSystem } from './audio.js';
 import { clamp, lerp, damp, mod, smoothstep, TAU } from './util.js';
@@ -44,9 +45,11 @@ function wrapAngle(a) {
   return a;
 }
 
+const storedSave = loadSave();
 const save = Object.assign({
   car: 'sedan',
   paint: PAINTS[0].hex,
+  map: 'alpine',
   time: 0.38,
   camera: 'chase',
   quality: 'high',
@@ -54,7 +57,12 @@ const save = Object.assign({
   muted: false,
   fps: false,
   bestKm: 0,
-}, loadSave());
+}, storedSave);
+
+if (params.has('map')) save.map = params.get('map');
+let currentMap = mapById(save.map);
+save.map = currentMap.id;
+if (storedSave.time == null) save.time = currentMap.time;
 
 if (params.has('time')) save.time = clamp(Number(params.get('time')), 0, 1);
 if (params.has('camera')) save.camera = params.get('camera');
@@ -162,12 +170,13 @@ async function boot() {
   ui.setLoading(0.06, 'Surveying terrain…');
   await nextFrame();
 
-  roads = new RoadNetwork(renderer);
+  roads = new RoadNetwork(renderer, currentMap);
+  scene.add(roads.group);
 
   ui.setLoading(0.16, 'Grading the landscape…');
   await nextFrame();
 
-  terrain = new Terrain(roads);
+  terrain = new Terrain(roads, currentMap);
   scene.add(terrain.mesh);
   terrain.createCollider(world);
   roads.createColliders(world);
@@ -176,7 +185,7 @@ async function boot() {
   await nextFrame();
 
   spawn = roads.spawnPoint();
-  props = buildProps({ scene, world, roads, terrain, spawn });
+  props = buildProps({ scene, world, roads, terrain, spawn, profile: currentMap });
 
   ui.setLoading(0.56, 'Painting the sky…');
   await nextFrame();
@@ -202,7 +211,9 @@ async function boot() {
     scene,
     world,
     road: roads.mainLoop,
+    terrain,
     playerSpawnAt: spawn.at,
+    profile: currentMap,
   });
 
   audio = new AudioSystem();
@@ -221,7 +232,8 @@ async function boot() {
   ui.setLoading(1, 'Ready.');
 
   // ---- UI / settings ----
-  ui.buildMenu({ car: save.car, paint: save.paint, time: save.time });
+  ui.buildMinimap(roads, mapExtent(currentMap));
+  ui.buildMenu({ car: save.car, paint: save.paint, time: save.time, map: save.map, maps: MAPS });
   ui.setCameraMode(save.camera);
   ui.setQuality(save.quality);
   ui.setVolumeValue(save.volume);
@@ -230,6 +242,7 @@ async function boot() {
 
   ui.bind({
     play: startDrive,
+    map: (id) => { changeMap(id); },
     car: (id) => {
       currentSpec = specById(id);
       save.car = id;
@@ -303,18 +316,115 @@ async function boot() {
 }
 
 // -----------------------------------------------------------------------------
+// Map switching
+// -----------------------------------------------------------------------------
+
+let mapSwitching = false;
+
+function teardownWorld() {
+  clearPreview();
+  disposePlayer();
+  if (traffic) { traffic.dispose(); traffic = null; }
+  if (props) { props.dispose(); props = null; }
+  if (terrain) { terrain.dispose(); terrain = null; }
+  if (roads) { roads.dispose(); roads = null; }
+  if (eventQueue) { eventQueue.free(); eventQueue = null; }
+  if (world) { world.free(); world = null; }
+  spawn = null;
+}
+
+async function changeMap(id) {
+  if (mapSwitching || state !== 'menu') return;
+  const profile = mapById(id);
+  if (!profile || profile.id === currentMap.id) return;
+
+  mapSwitching = true;
+  state = 'loading';
+  save.map = profile.id;
+  save.time = profile.time;
+  persist(save);
+  ui.setMap(profile.id);
+  ui.setTimeValue(save.time);
+  ui.showLoading();
+  ui.setLoading(0.04, `Building ${profile.name}…`);
+  await nextFrame();
+
+  try {
+    teardownWorld();
+    currentMap = profile;
+
+    world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    world.numSolverIterations = 7;
+    eventQueue = new RAPIER.EventQueue(true);
+
+    ui.setLoading(0.18, `Laying roads across ${profile.name}…`);
+    await nextFrame();
+    roads = new RoadNetwork(renderer, currentMap);
+    scene.add(roads.group);
+
+    ui.setLoading(0.34, 'Grading the landscape…');
+    await nextFrame();
+    terrain = new Terrain(roads, currentMap);
+    scene.add(terrain.mesh);
+    terrain.createCollider(world);
+    roads.createColliders(world);
+    spawn = roads.spawnPoint();
+
+    ui.setLoading(0.55, 'Building the scenery…');
+    await nextFrame();
+    props = buildProps({ scene, world, roads, terrain, spawn, profile: currentMap });
+
+    ui.setLoading(0.78, 'Sending out traffic…');
+    await nextFrame();
+    traffic = new TrafficSystem({
+      assets,
+      scene,
+      world,
+      road: roads.mainLoop,
+      terrain,
+      playerSpawnAt: spawn.at,
+      profile: currentMap,
+    });
+
+    sky.setTime(save.time, true);
+    applyQuality(save.quality);
+    applyNightMode();
+    ui.buildMinimap(roads, mapExtent(currentMap));
+    ui.setLoading(1, `${profile.name} is ready.`);
+    await nextFrame();
+
+    state = 'menu';
+    ui.showMenu();
+    ui.fadeIn();
+    ui.setBest(save.bestKm || 0);
+    camPos.set(0, 0, 0);
+    camLook.set(0, 0, 0);
+    menuTime = 0;
+    buildPreview();
+    updateMenuCamera(0.016, true);
+
+    console.log('[openroads] map loaded ' + JSON.stringify({
+      map: currentMap.id,
+      roads: roads.roads.length,
+      traffic: traffic.cars.length,
+    }));
+  } catch (err) {
+    console.error('[openroads] map switch failed', err);
+    state = 'menu';
+    ui.showMenu();
+    ui.toast('Could not build that map: ' + describeError(err), 4);
+  } finally {
+    mapSwitching = false;
+  }
+}
+
+// -----------------------------------------------------------------------------
 // Menu preview
 // -----------------------------------------------------------------------------
 
 function clearPreview() {
   if (!preview) return;
-  scene.remove(preview.group);
-  preview.group.traverse((o) => {
-    if (o.isMesh) {
-      if (o.geometry && o.geometry !== assets.wheelGeometry) o.geometry.dispose();
-      if (o.material && o.material !== preview.wheels[0]?.material) o.material.dispose?.();
-    }
-  });
+  preview.dispose?.();
   preview = null;
 }
 
@@ -375,15 +485,13 @@ function updateMenuCamera(dt, snap = false) {
 
 function disposePlayer() {
   if (!player) return;
-  scene.remove(player.root);
   if (player.groundShadow) {
     scene.remove(player.groundShadow);
     try { player.groundShadow.geometry.dispose(); } catch (_) { /* ignore */ }
     try { player.groundShadow.material.dispose(); } catch (_) { /* ignore */ }
   }
   try { world.removeRigidBody(player.body); } catch (_) { /* ignore */ }
-  try { player.bodyMesh.geometry.dispose(); } catch (_) { /* ignore */ }
-  try { player.bodyMesh.material.dispose(); } catch (_) { /* ignore */ }
+  player.dispose?.();
   player = null;
 }
 
@@ -405,7 +513,7 @@ function startDrive() {
       world,
       spec: currentSpec,
       paint: currentPaint,
-      position: { x: spawn.x, y: surface + 0.78, z: spawn.z },
+      position: { x: spawn.x, y: surface + 0.65, z: spawn.z },
       heading: spawn.heading,
     });
 
@@ -847,7 +955,7 @@ function demoTick(dt) {
   }
 
   // If the car has been pinned against something, back up and try again.
-  if (speed < 0.45 && throttle > 0.25) demo.stuck += dt;
+  if (speed < 0.45 && throttle > 0.1) demo.stuck += dt;
   else demo.stuck = Math.max(0, demo.stuck - dt * 2);
   if (demo.stuck > 1.5) {
     demo.stuck = 0;
@@ -895,7 +1003,8 @@ function simulate(dt) {
 
   // Fallen out of the world / flipped.
   if (!player.destroyed) {
-    if (p.y < -40 || Math.abs(p.x) > WORLD_SIZE * 0.62 || Math.abs(p.z) > WORLD_SIZE * 0.62) {
+    const bound = Math.min(WORLD_SIZE * 0.49, (currentMap?.extent || 1200) * 0.96);
+    if (p.y < -40 || Math.abs(p.x) > bound || Math.abs(p.z) > bound) {
       resetCar(true);
     } else if (player.upDot() < 0.05) {
       player.upsideDownTime += dt;
@@ -934,7 +1043,12 @@ function processContacts() {
   if (bestForce <= 0) return;
 
   const safe = safeHandles.has(bestOther);
-  const threshold = safe ? 52000 : 24000;
+  const falling = player.prevSpeed ? player.prevSpeed.y : 0;
+  // Terrain and road contacts are support, not obstacles. Only a genuinely
+  // hard landing (fast downward speed plus a large force) may hurt the car.
+  // This removes the old "hit an invisible wall on smooth asphalt" bug.
+  if (safe && !(falling < -7.5 && bestForce > 90000)) return;
+  const threshold = safe ? 90000 : 24000;
   if (bestForce < threshold) return;
   if (impactCooldown > 0) return;
   if (player.prevSpeed && Math.hypot(player.prevSpeed.x, player.prevSpeed.y, player.prevSpeed.z) < 1.4) return;
@@ -982,6 +1096,10 @@ function processContacts() {
   }
 
   player.applyDamage(damage, contact, otherPos);
+  const impactSpeed = player.prevSpeed
+    ? Math.hypot(player.prevSpeed.x, player.prevSpeed.y, player.prevSpeed.z)
+    : 0;
+  player.registerImpact(severity, bestDir, impactSpeed);
   particles.impact(contact, severity, otherPos ? tmpV.copy(otherPos).sub(pos).normalize() : null);
   if (audio) audio.hit(severity);
   ui.flashHit(severity * 0.9);
@@ -1003,6 +1121,8 @@ function processContacts() {
     other: bestOther,
     otherPos: otherPos ? { x: +otherPos.x.toFixed(1), y: +otherPos.y.toFixed(1), z: +otherPos.z.toFixed(1) } : null,
     kmh: +(Math.abs(player.speed) * 3.6).toFixed(1),
+    speed: +impactSpeed.toFixed(1),
+    heading: +player.heading.toFixed(2),
     roadDist: nearImpact ? +nearImpact.d.toFixed(2) : null,
     dir: bestDir ? { x: +bestDir.x.toFixed(2), y: +bestDir.y.toFixed(2), z: +bestDir.z.toFixed(2) } : null,
   }));
@@ -1015,7 +1135,7 @@ function resetCar(showMessage) {
   player.revive();
   const surface = spot.e + 0.05;
   player.reset(
-    { x: spot.x, y: surface + 0.78, z: spot.z },
+    { x: spot.x, y: surface + 0.65, z: spot.z },
     spot.heading
   );
   player.upsideDownTime = 0;
@@ -1139,11 +1259,15 @@ function updateDriveCamera(dt, snap = false) {
 
 function surfaceInfo(p) {
   const near = roads.nearest(p.x, p.z);
-  if (!near) return { surface: 'GRASS', onRoad: false, roadDist: 999 };
-  if (near.d < ROAD_HALF + 0.35) return { surface: 'ASPHALT', onRoad: true, roadDist: near.d };
-  if (near.d < ROAD_HALF + 3.1) return { surface: 'GRAVEL', onRoad: true, roadDist: near.d };
+  const roadSurface = currentMap?.road?.surface || 'ASPHALT';
+  if (!near) return { surface: roadSurface === 'DIRT' ? 'DUST' : 'GRASS', onRoad: false, roadDist: 999 };
+  if (near.d < ROAD_HALF + 0.35) return { surface: roadSurface, onRoad: true, roadDist: near.d };
+  if (near.d < ROAD_HALF + 3.1) {
+    return { surface: roadSurface === 'DIRT' ? 'GRAVEL' : 'GRAVEL', onRoad: true, roadDist: near.d };
+  }
   const slope = terrain.slopeAt(p.x, p.z, 4);
-  return { surface: slope > 0.5 ? 'ROCK' : 'GRASS', onRoad: false, roadDist: near.d };
+  if (slope > 0.5) return { surface: 'ROCK', onRoad: false, roadDist: near.d };
+  return { surface: roadSurface === 'DIRT' ? 'DUST' : 'GRASS', onRoad: false, roadDist: near.d };
 }
 
 function updateVisuals(dt) {
@@ -1349,10 +1473,17 @@ window.__openroads = {
   get terrain() { return terrain; },
   get camera() { return camera; },
   get state() { return state; },
+  get map() { return currentMap; },
+  get ui() { return ui; },
+  get sky() { return sky; },
+  get props() { return props; },
+  get traffic() { return traffic; },
+  get photo() { return photo; },
   get stats() {
     const p = player ? player.position : null;
     return {
       state,
+      map: currentMap?.id || null,
       tripKm: +tripKm.toFixed(2),
       maxSpeed: +maxSpeed.toFixed(1),
       speed: player ? +player.speed.toFixed(2) : null,
@@ -1364,7 +1495,14 @@ window.__openroads = {
     };
   },
   startDrive,
+  changeMap,
   returnToMenu,
   pauseGame,
   resumeGame,
+  setDemo(on) {
+    demo.active = Boolean(on);
+    demo.timer = 0;
+    demo.stuck = 0;
+    demo.reverse = 0;
+  },
 };

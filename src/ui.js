@@ -51,6 +51,11 @@ export class UI {
     this.carList = $('car-list');
     this.colorList = $('color-list');
     this.timeList = $('time-list');
+    this.mapList = $('map-list');
+    this.mapName = $('map-name');
+    this.mapBlurb = $('map-blurb');
+    this.worldSize = $('world-size');
+    this.worldExtra = $('world-extra');
     this.specPower = $('spec-power');
     this.specDrive = $('spec-drive');
     this.specSpeed = $('spec-speed');
@@ -90,6 +95,9 @@ export class UI {
     this.selectedCar = 'sedan';
     this.selectedPaint = PAINTS[0].hex;
     this.selectedTime = 0.38;
+    this.selectedMap = 'alpine';
+    this.maps = [];
+    this._mapExtent = MAP_EXTENT;
     this.selectedCamera = 'chase';
     this.quality = 'high';
     this.showFps = false;
@@ -205,10 +213,28 @@ export class UI {
   // Menu construction
   // ---------------------------------------------------------------------------
 
-  buildMenu({ car, paint, time }) {
+  buildMenu({ car, paint, time, map, maps }) {
     this.selectedCar = car;
     this.selectedPaint = paint;
     this.selectedTime = time;
+    this.selectedMap = map || 'alpine';
+    this.maps = Array.isArray(maps) ? maps : [];
+
+    this.mapList.innerHTML = '';
+    for (const m of this.maps) {
+      const btn = document.createElement('button');
+      btn.className = 'chip map-card' + (m.id === this.selectedMap ? ' active' : '');
+      btn.dataset.id = m.id;
+      btn.innerHTML = `<b>${m.name}</b><small>${m.badge}</small>`;
+      btn.addEventListener('click', () => {
+        if (m.id === this.selectedMap) return;
+        this.selectedMap = m.id;
+        this._syncMapChips();
+        this._fire('map', m.id);
+      });
+      this.mapList.appendChild(btn);
+    }
+    this._syncMapSummary();
 
     this.carList.innerHTML = '';
     for (const spec of CAR_SPECS) {
@@ -265,6 +291,43 @@ export class UI {
     for (const b of this.carList.children) {
       b.classList.toggle('active', b.dataset.id === this.selectedCar);
     }
+  }
+
+  _syncMapChips() {
+    if (!this.mapList) return;
+    for (const b of this.mapList.children) {
+      b.classList.toggle('active', b.dataset.id === this.selectedMap);
+    }
+    this._syncMapSummary();
+  }
+
+  _syncMapSummary() {
+    const m = this.maps.find((item) => item.id === this.selectedMap) || this.maps[0];
+    if (!m) return;
+    if (this.mapName) this.mapName.textContent = m.name.toUpperCase();
+    if (this.mapBlurb) this.mapBlurb.textContent = m.blurb || '';
+    if (this.worldSize) {
+      const km = ((m.extent || 1200) * 2) / 1000;
+      this.worldSize.textContent = `${km.toFixed(1)} km open world`;
+    }
+    if (this.worldExtra) {
+      const count = m.traffic?.count ?? 8;
+      const surface = m.road?.surface === 'DIRT' ? 'Dirt trails' : 'Live traffic';
+      this.worldExtra.textContent = `${surface} · ${count} cars · Destructible bodywork`;
+    }
+  }
+
+  setMap(id) {
+    this.selectedMap = id;
+    this._syncMapChips();
+  }
+
+  setTimeValue(t) {
+    this.selectedTime = t;
+    this.setTimeLabelFromValue(t);
+    const slider = $('set-time');
+    if (slider) slider.value = String(Math.round(t * 100));
+    this._syncTimeChips();
   }
 
   _syncTimeChips() {
@@ -642,18 +705,20 @@ export class UI {
     ctx.textAlign = 'center';
   }
 
-  buildMinimap(roads) {
+  buildMinimap(roads, extent = MAP_EXTENT) {
     if (!roads) return;
     const size = 204;
     const dpr = this.mapScale || 1;
+    const worldExtent = extent || MAP_EXTENT;
+    this._mapExtent = worldExtent;
     const canvas = document.createElement('canvas');
     canvas.width = size * dpr;
     canvas.height = size * dpr;
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const toX = (x) => ((x + MAP_EXTENT) / (MAP_EXTENT * 2)) * (size - MAP_PAD * 2) + MAP_PAD;
-    const toY = (z) => ((z + MAP_EXTENT) / (MAP_EXTENT * 2)) * (size - MAP_PAD * 2) + MAP_PAD;
+    const toX = (x) => ((x + worldExtent) / (worldExtent * 2)) * (size - MAP_PAD * 2) + MAP_PAD;
+    const toY = (z) => ((z + worldExtent) / (worldExtent * 2)) * (size - MAP_PAD * 2) + MAP_PAD;
 
     // background
     const bg = ctx.createRadialGradient(size / 2, size / 2, 8, size / 2, size / 2, size * 0.7);
@@ -723,8 +788,8 @@ export class UI {
       ctx.fillRect(0, 0, size, size);
     }
 
-    const toX = (x) => ((x + MAP_EXTENT) / (MAP_EXTENT * 2)) * (size - MAP_PAD * 2) + MAP_PAD;
-    const toY = (z) => ((z + MAP_EXTENT) / (MAP_EXTENT * 2)) * (size - MAP_PAD * 2) + MAP_PAD;
+    const toX = (x) => ((x + this._mapExtent) / (this._mapExtent * 2)) * (size - MAP_PAD * 2) + MAP_PAD;
+    const toY = (z) => ((z + this._mapExtent) / (this._mapExtent * 2)) * (size - MAP_PAD * 2) + MAP_PAD;
 
     if (state.traffic) {
       ctx.fillStyle = 'rgba(120, 200, 255, 0.9)';

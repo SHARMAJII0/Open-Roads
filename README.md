@@ -1,16 +1,42 @@
 # Open Roads
 
-A BeamNG.drive-inspired open-world driving game built with Electron, Three.js, and Rapier physics.
+Open Roads is my dream real-life driving game: the kind of game I always wanted to
+play, where you can pick a car, pick a road, and just drive through a world that
+feels alive. It is a personal project built with Electron, Three.js and Rapier
+physics, made to push what I can build and to see how far I can take a driving
+game with AI as a collaborator.
 
-This project is created to see the limits of me, to push my AI skills, and with the help of AI make a game.
+There is no race to win and no checkpoint to chase. The point is the drive: a
+mountain pass at sunrise, an empty highway across the plains, neon streets after
+dark, or a dusty trail where the tarmac runs out.
 
 ## What is inside
 
-- Open-world procedural terrain, road network, traffic, trees, rocks and buildings
-- Real Rapier vehicle physics with collisions and visible body deformation
-- Seven reusable car models, paint colours, interior/exterior lighting and damage effects
-- Chase, far and hood cameras, day/night cycle, headlights, high beams and photo mode
-- Keyboard and gamepad controls
+- Four themed open worlds: **Alpine Pass**, **Golden Plains**, **Neon City** and
+  **Dust & Dirt**
+- Procedural terrain, road networks, city blocks, trees, rocks and roadside
+  buildings
+- Live traffic that follows lanes, brakes for corners, keeps its distance and
+  tries to move around a stopped car
+- Rapier vehicle physics with suspension, grip, weight transfer and real
+  collisions
+- Bodywork that dents and deforms around impacts, plus engine and wheel damage
+- Seven cars with different power, grip and handling, and a paint shop
+- Chase, far and hood cameras, day/night lighting, headlights, high beams and
+  photo mode
+- Keyboard and gamepad controls, with an in-game settings menu
+
+## The maps
+
+| Map | Character |
+| --- | --- |
+| Alpine Pass | Cool mountain air, pine forests, long sweeping bends and snow on the peaks |
+| Golden Plains | Wide open grassland, gentle curves and big skies |
+| Neon City | A grid of city streets, blocks, intersections and night-time lights |
+| Dust & Dirt | Dry trails, gravel shoulders and a looser surface that rewards a rally car |
+
+Every map is generated from its own profile, so the terrain palette, road layout,
+scenery, traffic density and road surface change with it.
 
 ## Run from source
 
@@ -49,7 +75,8 @@ npm run package
 | Pause | `Esc` |
 | Fullscreen | `F11` |
 
-Gamepad: left stick steers, right trigger accelerates, left trigger brakes, A is handbrake.
+Gamepad: left stick steers, right trigger accelerates, left trigger brakes, A is
+handbrake.
 
 ## Project layout
 
@@ -62,4 +89,6 @@ Gamepad: left stick steers, right trigger accelerates, left trigger brakes, A is
 
 ## Credits
 
-Car models, textures and audio are reused from Slow Roads. Game logic, physics integration, world generation, visual effects and desktop packaging were created for this project with AI assistance.
+Car models, textures and audio are reused from Slow Roads. Game logic, physics
+integration, world generation, visual effects and desktop packaging were created
+for this project with AI assistance.

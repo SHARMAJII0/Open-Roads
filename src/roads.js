@@ -157,7 +157,10 @@ class Road {
       const s = this.samples[i];
       const nx = -s.tz;
       const nz = s.tx;
-      const y = s.e + 0.05;
+      // Grid streets overlap the ring at intersections; a tiny per-road lift
+      // avoids coplanar z-fighting without changing the driving surface.
+      const lift = this.id >= 30 ? (this.id % 9) * 0.0015 : 0;
+      const y = s.e + 0.05 + lift;
       const ax = s.x + nx * ROAD_HALF;
       const az = s.z + nz * ROAD_HALF;
       const bx = s.x - nx * ROAD_HALF;
@@ -184,7 +187,7 @@ class Road {
         const iz = s.z + nz * inner * sign;
         const ox = s.x + nx * outer * sign;
         const oz = s.z + nz * outer * sign;
-        shoulderPos[side].push(ix, s.e + 0.035, iz, ox, s.e - 0.07, oz);
+        shoulderPos[side].push(ix, s.e + 0.035 + lift, iz, ox, s.e - 0.34, oz);
         shoulderUv[side].push(0, s.at / 5, 1, s.at / 5);
       }
     }
@@ -236,8 +239,10 @@ class Road {
 }
 
 export class RoadNetwork {
-  constructor(renderer) {
+  constructor(renderer, profile = null) {
     this.renderer = renderer;
+    this.profile = profile;
+    this.heightFn = profile?.heightFn || baseHeight;
     this.roads = [];
     this.grid = new Map();
     this.cell = 64;
@@ -247,29 +252,43 @@ export class RoadNetwork {
     this.segBz = [];
     this.segE0 = [];
     this.segE1 = [];
-    this.rng = mulberry32(20260114);
+    this.rng = mulberry32(profile?.seed || 20260114);
+    this.group = new THREE.Group();
+    this.group.name = 'roads';
 
+    const roadCfg = profile?.road || {};
+    const dirt = Boolean(roadCfg.dirt);
     const roadTex = createRoadTextures(renderer);
+    this.roadTex = roadTex;
     this.mats = {
-      road: new THREE.MeshStandardMaterial({
-        map: roadTex.map,
-        normalMap: roadTex.normalMap,
-        normalScale: new THREE.Vector2(0.62, 0.62),
-        roughnessMap: roadTex.roughnessMap,
-        roughness: 0.92,
-        metalness: 0.03,
-        envMapIntensity: 0.22,
-      }),
+      road: dirt
+        ? new THREE.MeshStandardMaterial({
+            map: loadTexture('assets/gravel_tex.webp', { repeat: 1 }, renderer),
+            color: roadCfg.roadColor || 0xa48a68,
+            roughness: 0.99,
+            metalness: 0.02,
+            envMapIntensity: 0.12,
+          })
+        : new THREE.MeshStandardMaterial({
+            map: roadTex.map,
+            normalMap: roadTex.normalMap,
+            normalScale: new THREE.Vector2(0.62, 0.62),
+            roughnessMap: roadTex.roughnessMap,
+            roughness: 0.92,
+            metalness: 0.03,
+            envMapIntensity: 0.22,
+            color: roadCfg.roadColor || 0xffffff,
+          }),
       kerb: new THREE.MeshStandardMaterial({
-        color: 0x33363a,
-        roughness: 0.82,
-        metalness: 0.08,
+        color: dirt ? 0x574838 : 0x33363a,
+        roughness: 0.88,
+        metalness: 0.05,
         side: THREE.DoubleSide,
         envMapIntensity: 0.3,
       }),
       shoulder: new THREE.MeshStandardMaterial({
         map: loadTexture('assets/gravel_tex.webp', { repeat: 1 }, renderer),
-        color: 0xa7957a,
+        color: roadCfg.shoulderColor || 0xa7957a,
         roughness: 1.0,
         side: THREE.DoubleSide,
       }),
@@ -278,11 +297,20 @@ export class RoadNetwork {
     this.mats.kerb.name = 'kerb';
     this.mats.shoulder.name = 'shoulder';
 
-    this._buildLoop();
-    this._buildSpurs();
-    this._buildConnectors();
+    if (roadCfg.layout === 'city') {
+      this._buildCityNetwork();
+    } else {
+      this._buildLoop();
+      this._buildSpurs();
+      this._buildConnectors();
+    }
     this._buildGrid();
-    for (const road of this.roads) road.buildMeshes(renderer, this.mats);
+    for (const road of this.roads) {
+      road.buildMeshes(renderer, this.mats);
+      if (road.mesh) this.group.add(road.mesh);
+      for (const m of road.sideMeshes) this.group.add(m);
+      for (const m of road.shoulderMeshes) this.group.add(m);
+    }
     this._planGuardRails();
   }
 
@@ -311,7 +339,7 @@ export class RoadNetwork {
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const desc = RAPIER.ColliderDesc
       .trimesh(new Float32Array(verts), new Uint32Array(indices))
-      .setFriction(0.95)
+      .setFriction(this.profile?.road?.dirt ? 0.82 : 0.95)
       .setRestitution(0.01);
     const collider = world.createCollider(desc, body);
     this.collider = collider;
@@ -320,19 +348,19 @@ export class RoadNetwork {
   }
 
   _buildLoop() {
+    const cfg = this.profile?.road || {};
     const control = [];
-    const N = 56;
+    const N = cfg.loopSegments || 56;
+    const baseR = cfg.loopRadius || 690;
+    const harms = cfg.harmonics || [[3, 118, 0.9], [5, 60, 2.2], [9, 26, 0.4], [2, 42, 1.7]];
     for (let i = 0; i < N; i++) {
       const a = (i / N) * TAU;
-      const r = 690
-        + 118 * Math.sin(3 * a + 0.9)
-        + 60 * Math.sin(5 * a + 2.2)
-        + 26 * Math.sin(9 * a + 0.4)
-        + 42 * Math.cos(2 * a + 1.7);
+      let r = baseR;
+      for (const [freq, amp, phase] of harms) r += amp * Math.sin(freq * a + phase);
       control.push({ x: Math.cos(a) * r, z: Math.sin(a) * r });
     }
     const dense = densify(control, true, 12);
-    const raw = Float32Array.from(dense.map((p) => baseHeight(p.x, p.z)));
+    const raw = Float32Array.from(dense.map((p) => this.heightFn(p.x, p.z)));
     const smooth = smoothElevations(raw, true, 4, 4);
     const points = dense.map((p, i) => ({ x: p.x, z: p.z, e: smooth[i] }));
     this.roads.push(new Road(0, points, true, this.rng));
@@ -340,7 +368,10 @@ export class RoadNetwork {
 
   _buildSpurs() {
     const loop = this.roads[0];
-    const fractions = [0.075, 0.225, 0.385, 0.555, 0.715, 0.865];
+    const cfg = this.profile?.road || {};
+    const count = cfg.spurCount ?? 6;
+    const fractions = [];
+    for (let i = 0; i < count; i++) fractions.push((i + 0.5) / count);
     let id = 1;
     for (const frac of fractions) {
       const s = loop.sample(frac * loop.length);
@@ -369,7 +400,7 @@ export class RoadNetwork {
       }
 
       const dense = densify(control, false, 9);
-      const raw = Float32Array.from(dense.map((p) => baseHeight(p.x, p.z)));
+      const raw = Float32Array.from(dense.map((p) => this.heightFn(p.x, p.z)));
       const smooth = smoothElevations(raw, false, 4, 3);
       const n = dense.length;
       const points = dense.map((p, i) => {
@@ -383,7 +414,8 @@ export class RoadNetwork {
 
   _buildConnectors() {
     const loop = this.roads[0];
-    const pairs = [
+    const cfg = this.profile?.road || {};
+    const pairs = cfg.connectors ?? [
       [0.145, 0.425, 120],
       [0.575, 0.875, 90],
     ];
@@ -405,7 +437,7 @@ export class RoadNetwork {
         });
       }
       const dense = densify(control, false, 12);
-      const raw = Float32Array.from(dense.map((p) => baseHeight(p.x, p.z)));
+      const raw = Float32Array.from(dense.map((p) => this.heightFn(p.x, p.z)));
       const smooth = smoothElevations(raw, false, 4, 3);
       const n = dense.length;
       const points = dense.map((p, i) => {
@@ -416,6 +448,38 @@ export class RoadNetwork {
       });
       this.roads.push(new Road(id++, points, false, this.rng));
     }
+  }
+
+  /**
+   * City layout: the ring boulevard (road 0, used by traffic) plus a street
+   * grid that reaches out to the ring. Straight streets make the blocks read
+   * as a city while the ring keeps the traffic loop simple and reliable.
+   */
+  _buildCityNetwork() {
+    this._buildLoop();
+    const cfg = this.profile?.road || {};
+    const span = cfg.gridSpan ?? 560;
+    const spacing = cfg.gridSpacing ?? 160;
+    const count = Math.max(1, Math.round((span * 2) / spacing));
+    let id = 30;
+    for (let i = 0; i <= count; i++) {
+      const t = -span + (i / count) * span * 2;
+      this._addGridRoad(id++, { x: t, z: -span }, { x: t, z: span });
+      this._addGridRoad(id++, { x: -span, z: t }, { x: span, z: t });
+    }
+  }
+
+  _addGridRoad(id, a, b) {
+    const steps = 34;
+    const control = [];
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      control.push({ x: lerp(a.x, b.x, t), z: lerp(a.z, b.z, t) });
+    }
+    const raw = Float32Array.from(control.map((p) => this.heightFn(p.x, p.z)));
+    const smooth = smoothElevations(raw, false, 4, 3);
+    const points = control.map((p, i) => ({ x: p.x, z: p.z, e: smooth[i] }));
+    this.roads.push(new Road(id, points, false, this.rng));
   }
 
   _cellKey(cx, cz) {
@@ -496,9 +560,10 @@ export class RoadNetwork {
   _planGuardRails() {
     const loop = this.roadAt(0);
     this.guardRails = [];
-    if (!loop) return;
+    if (!loop || !this.profile?.road?.rails) return;
+    const sections = this.profile?.road?.railSections || RAIL_SECTIONS;
     const n = loop.samples.length;
-    for (const [f0, f1] of RAIL_SECTIONS) {
+    for (const [f0, f1] of sections) {
       const i0 = Math.floor(f0 * n);
       const i1 = Math.floor(f1 * n);
       const pieces = [];
@@ -532,6 +597,21 @@ export class RoadNetwork {
 
   roadAt(id) {
     return this.roads.find((r) => r.id === id) || null;
+  }
+
+  dispose() {
+    this.group?.parent?.remove(this.group);
+    for (const road of this.roads) {
+      road.mesh?.geometry?.dispose();
+      for (const m of road.sideMeshes) m.geometry?.dispose();
+      for (const m of road.shoulderMeshes) m.geometry?.dispose();
+    }
+    for (const key of Object.keys(this.mats)) this.mats[key]?.dispose?.();
+    if (this.roadTex) {
+      for (const key of ['map', 'normalMap', 'roughnessMap']) this.roadTex[key]?.dispose?.();
+    }
+    this.roads.length = 0;
+    this.grid.clear();
   }
 
   // Downsampled polyline for the minimap.

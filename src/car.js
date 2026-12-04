@@ -311,6 +311,7 @@ function attachShadow(group, width, length) {
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.set(0, -0.58, 0);
   mesh.renderOrder = 1;
+  mesh.userData.carShadow = true;
   group.add(mesh);
   return mesh;
 }
@@ -330,6 +331,8 @@ export class PlayerVehicle {
     this.needsNormalUpdate = false;
     this._normalTimer = 0;
     this.impacts = 0;
+    this.tumbleTimer = 0;
+    this._angularDamping = 2.1;
     this.restGroundY = position.y - 0.6;
 
     const model = assets.models.get(spec.id);
@@ -359,6 +362,7 @@ export class PlayerVehicle {
 
     // ---- accents / lenses ----
     this.brakeLights = [];
+    this.accentMeshes = [];
     for (const acc of model.accents) {
       const m = acc.mesh.clone();
       m.material = accentMaterial(acc.kind);
@@ -367,6 +371,7 @@ export class PlayerVehicle {
       m.frustumCulled = false;
       if (acc.kind === 'brake') this.brakeLights.push(m);
       this.bodyGroup.add(m);
+      this.accentMeshes.push(m);
     }
 
     // Body sits so its lowest point is `clearance` above the ground.
@@ -497,8 +502,8 @@ export class PlayerVehicle {
     const collider = RAPIER.ColliderDesc.cuboid(halfLen, halfHeight, halfWidth)
       .setTranslation(0, -0.10, 0)
       .setMass(spec.mass)
-      .setFriction(0.7)
-      .setRestitution(0.18)
+      .setFriction(0.68)
+      .setRestitution(0.08)
       .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
       .setContactForceEventThreshold(1800);
     this.collider = world.createCollider(collider, this.body);
@@ -542,6 +547,9 @@ export class PlayerVehicle {
     this.slip = 0;
     this.upsideDownTime = 0;
     this.airTime = 0;
+    this.tumbleTimer = 0;
+    this._angularDamping = 2.1;
+    this.body.setAngularDamping(2.1);
     this.resetCount++;
     this.restGroundY = position.y - 0.6;
     this.syncVisual(true);
@@ -653,6 +661,14 @@ export class PlayerVehicle {
   updateControls(dt, input) {
     const spec = this.spec;
     const veh = this.controller;
+    // Normal driving stays planted. A real impact briefly loosens the chassis so
+    // sideways hits can spin, roll or flip the car instead of sliding rigidly.
+    if (this.tumbleTimer > 0) this.tumbleTimer = Math.max(0, this.tumbleTimer - dt);
+    const damping = this.tumbleTimer > 0 ? 0.28 : this.airTime > 0.12 ? 1.3 : 2.1;
+    if (damping !== this._angularDamping) {
+      this.body.setAngularDamping(damping);
+      this._angularDamping = damping;
+    }
     const q = this.body.rotation();
     // forward vector from quaternion (local +X)
     const fx = 1 - 2 * (q.y * q.y + q.z * q.z);
@@ -735,7 +751,10 @@ export class PlayerVehicle {
       veh.setWheelFrictionSlip(3, 3.0 - this.wheelDamage / 180);
     }
 
-    veh.updateVehicle(dt);
+    // While the chassis is tumbling after a hard hit, skip the wheel solver so
+    // the suspension/tire forces cannot instantly pin it back flat. The body
+    // collider still collides with the world, so it rolls and lands naturally.
+    if (this.tumbleTimer <= 0) veh.updateVehicle(dt);
 
     // Aerodynamic drag + a touch of downforce.
     const vx = vel.x;
@@ -813,6 +832,58 @@ export class PlayerVehicle {
 
   setBraking(on) { this.braking = on; }
 
+  dispose() {
+    this.root.parent?.remove(this.root);
+    this.bodyMesh.geometry?.dispose?.();
+    this.bodyMesh.material?.dispose?.();
+    for (const m of this.accentMeshes) m.material?.dispose?.();
+    for (const s of this.headlightSprites) s.material?.dispose?.();
+    for (const s of this.taillightSprites) s.material?.dispose?.();
+    this.wheelMaterial?.dispose?.();
+    // Wheel geometry is shared with the asset library and stays loaded.
+  }
+
+  registerImpact(severity, dir, impactSpeed = 0) {
+    const s = clamp(severity, 0, 1);
+    // Light scrapes should not unlock the chassis; only a real hit gets the
+    // brief free-tumble window where the wheel solver steps aside.
+    if (s < 0.2) return;
+    // Give hard hits enough freedom to rotate the chassis before the stabilising
+    // damping returns. Without this, every crash ended in a rigid sideways slide.
+    this.tumbleTimer = Math.max(this.tumbleTimer, clamp(0.3 + s * 1.35, 0.3, 1.9));
+    if (!dir) return;
+
+    // Faster crashes carry more momentum into the body, so a high-speed side
+    // hit can roll or flip the car while a low-speed bump just knocks it about.
+    const sp = clamp(impactSpeed / 24, 0.55, 1.7);
+    const h = this.heading;
+    const fx = Math.cos(h);
+    const fz = Math.sin(h);
+    const rx = -fz;
+    const rz = fx;
+    const lat = dir.x * rx + dir.z * rz;
+    const lon = dir.x * fx + dir.z * fz;
+
+    const av = this.body.angvel();
+    // A side hit trips the car into a roll (top leans toward the impact), a
+    // frontal hit pitches it over its nose, and an angled hit adds a spin.
+    const roll = -lat * s * 9.5 * sp;
+    const pitch = lon * s * 2.4 * sp;
+    const spin = lat * (lon >= 0 ? 1 : -1) * s * 1.1;
+    this.body.setAngvel({
+      x: av.x + fx * roll + rx * pitch,
+      y: av.y + spin,
+      z: av.z + fz * roll + rz * pitch,
+    }, true);
+
+    // A hard side impact also launches the car slightly so the wheels lose grip
+    // for a moment and the chassis can actually roll instead of being pinned.
+    if (Math.abs(lat) > 0.25 && s > 0.35) {
+      const lv = this.body.linvel();
+      this.body.setLinvel({ x: lv.x, y: Math.max(lv.y, s * 3.8 * Math.min(sp, 1.3)), z: lv.z }, true);
+    }
+  }
+
   get position() {
     const t = this.body.translation();
     return new THREE.Vector3(t.x, t.y, t.z);
@@ -852,6 +923,7 @@ export function buildStaticCar(assets, spec, paint, opts = {}) {
   body.frustumCulled = true;
   bodyGroup.add(body);
 
+  const accents = [];
   for (const acc of model.accents) {
     const m = acc.mesh.clone();
     m.material = accentMaterial(acc.kind);
@@ -859,6 +931,7 @@ export function buildStaticCar(assets, spec, paint, opts = {}) {
     m.receiveShadow = false;
     m.frustumCulled = false;
     bodyGroup.add(m);
+    accents.push(m);
   }
 
   bodyGroup.position.set(
@@ -927,6 +1000,20 @@ export function buildStaticCar(assets, spec, paint, opts = {}) {
     sprites,
     setPaint(color) {
       body.material.color.set(color);
+    },
+    dispose() {
+      group.parent?.remove(group);
+      body.material?.dispose?.();
+      for (const m of accents) m.material?.dispose?.();
+      for (const s of sprites) s.material?.dispose?.();
+      group.traverse((o) => {
+        if (o.isMesh && o.userData.carShadow) {
+          o.geometry?.dispose?.();
+          o.material?.dispose?.();
+        }
+      });
+      // Body/accent geometry and wheel geometry/material are shared with the
+      // asset library and must survive for the next map.
     },
   };
 }

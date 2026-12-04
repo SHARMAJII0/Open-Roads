@@ -115,8 +115,167 @@ function findFlatSpot(terrain, roads, rng, { minRoad = 18, maxRoad = 55, radius 
   return null;
 }
 
-export function buildProps({ scene, world, roads, terrain, spawn }) {
-  const rng = mulberry32(90214117);
+function buildHamlet({ group, world, roads, terrain, staticBody, windowMaterials, buildingSpots }) {
+  const spur = roads.roadAt(1) || roads.roads[1];
+  if (!spur) return;
+  const end = spur.samples[spur.samples.length - 1];
+  const yaw = Math.atan2(end.tz, end.tx);
+  const nx = -end.tz;
+  const nz = end.tx;
+  const wallColors = [0xc7bfae, 0xb9a98e, 0xa9b0b2, 0xcbb598, 0x9d9382];
+  const roofColors = [0x5b3f31, 0x3f4147, 0x6b3b2d, 0x474f45, 0x4a3a31];
+  const houseCount = 7;
+  for (let i = 0; i < houseCount; i++) {
+    const along = -18 - i * 21;
+    const side = i % 2 === 0 ? 1 : -1;
+    const off = 17 + (i % 3) * 6;
+    const x = end.x + end.tx * along + nx * off * side;
+    const z = end.z + end.tz * along + nz * off * side;
+    const gy = terrain.heightAt(x, z);
+    if (terrain.slopeAt(x, z, 5) > 0.3) continue;
+
+    const w = 6.4 + (i % 3) * 1.4;
+    const d = 7.6 + (i % 2) * 1.8;
+    const h = 3.2 + (i % 2) * 0.5;
+    const house = new THREE.Group();
+    house.position.set(x, gy, z);
+    house.rotation.y = yaw + (side > 0 ? 0 : Math.PI) + (i % 2 ? Math.PI : 0);
+    group.add(house);
+
+    const wallMat = new THREE.MeshStandardMaterial({ color: wallColors[i % wallColors.length], roughness: 0.88 });
+    const walls = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+    walls.position.y = h / 2;
+    walls.castShadow = true;
+    walls.receiveShadow = true;
+    house.add(walls);
+
+    const roofMat = new THREE.MeshStandardMaterial({ color: roofColors[i % roofColors.length], roughness: 0.8 });
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.72, 2.2, 4), roofMat);
+    roof.position.y = h + 1.1;
+    roof.rotation.y = Math.PI / 4;
+    roof.scale.set(1, 1, d / w);
+    roof.castShadow = true;
+    roof.receiveShadow = true;
+    house.add(roof);
+
+    const windowMat = new THREE.MeshBasicMaterial({ color: 0x2a2a2a });
+    windowMaterials.push(windowMat);
+    for (const sx of [-1, 1]) {
+      const win = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.1), windowMat);
+      win.position.set(sx * w * 0.24, h * 0.58, d / 2 + 0.015);
+      house.add(win);
+    }
+
+    const q = { x: 0, y: Math.sin(house.rotation.y / 2), z: 0, w: Math.cos(house.rotation.y / 2) };
+    world.createCollider(
+      RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
+        .setTranslation(x, gy + h / 2, z)
+        .setRotation(q)
+        .setFriction(0.7),
+      staticBody
+    );
+    buildingSpots.push({ x, z, r: Math.max(w, d) * 0.75 });
+  }
+}
+
+function buildCityBlocks({ group, world, roads, terrain, spawn, staticBody, windowMaterials, buildingSpots }) {
+  const rng = mulberry32(5150);
+  const span = 650;
+  const cell = 76;
+  const list = [];
+  for (let gx = -span + cell * 0.5; gx <= span; gx += cell) {
+    for (let gz = -span + cell * 0.5; gz <= span; gz += cell) {
+      if (rng() < 0.22) continue;
+      const x = gx + (rng() - 0.5) * 24;
+      const z = gz + (rng() - 0.5) * 24;
+      const r = Math.hypot(x, z);
+      if (r > 900) continue;
+      const near = roads.nearest(x, z);
+      if (near && near.d < 26) continue;
+      if (Math.hypot(x - spawn.x, z - spawn.z) < 34) continue;
+      if (terrain.slopeAt(x, z, 5) > 0.26) continue;
+      const w = 15 + rng() * 24;
+      const d = 15 + rng() * 24;
+      const h = 7 + rng() * rng() * 42;
+      let ok = true;
+      for (const b of list) {
+        if (Math.abs(b.x - x) < (b.w + w) / 2 + 3 && Math.abs(b.z - z) < (b.d + d) / 2 + 3) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      list.push({ x, y: terrain.heightAt(x, z), z, w, d, h });
+    }
+  }
+  if (!list.length) return;
+
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  boxGeo.translate(0, 0.5, 0);
+  const wallMat = new THREE.MeshStandardMaterial({ roughness: 0.84, metalness: 0.14 });
+  const walls = new THREE.InstancedMesh(boxGeo, wallMat, list.length);
+  walls.name = 'city-buildings';
+  walls.castShadow = true;
+  walls.receiveShadow = true;
+  walls.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+
+  const winGeo = new THREE.BoxGeometry(1, 1, 1);
+  const winMat = new THREE.MeshBasicMaterial({ color: 0x151820, toneMapped: false });
+  windowMaterials.push(winMat);
+  const windows = new THREE.InstancedMesh(winGeo, winMat, list.length * 6);
+  windows.name = 'city-windows';
+  windows.castShadow = false;
+  windows.receiveShadow = false;
+
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  const wallTones = [0x9aa0a4, 0xb0a79a, 0x7c868d, 0xa89c8d, 0x6f7a82, 0xc0b6a8];
+  let wi = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    dummy.position.set(b.x, b.y, b.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(b.w, b.h, b.d);
+    dummy.updateMatrix();
+    walls.setMatrixAt(i, dummy.matrix);
+    col.setHex(wallTones[i % wallTones.length]);
+    col.offsetHSL((rng() - 0.5) * 0.03, 0, (rng() - 0.5) * 0.12);
+    walls.setColorAt(i, col);
+
+    // Three horizontal window bands on the two long faces.
+    const rows = 3;
+    for (let face = 0; face < 2; face++) {
+      const zOff = (face === 0 ? 1 : -1) * (b.d / 2 + 0.04);
+      for (let row = 0; row < rows; row++) {
+        const yy = b.y + b.h * (0.26 + row * 0.22);
+        dummy.position.set(b.x, yy, b.z + zOff);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(b.w * 0.74, 0.62, 0.06);
+        dummy.updateMatrix();
+        windows.setMatrixAt(wi++, dummy.matrix);
+      }
+    }
+
+    world.createCollider(
+      RAPIER.ColliderDesc.cuboid(b.w / 2, b.h / 2, b.d / 2)
+        .setTranslation(b.x, b.y + b.h / 2, b.z)
+        .setFriction(0.72),
+      staticBody
+    );
+    buildingSpots.push({ x: b.x, z: b.z, r: Math.max(b.w, b.d) * 0.72 });
+  }
+  windows.count = wi;
+  walls.instanceMatrix.needsUpdate = true;
+  if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
+  windows.instanceMatrix.needsUpdate = true;
+  group.add(walls);
+  group.add(windows);
+}
+
+export function buildProps({ scene, world, roads, terrain, spawn, profile = null }) {
+  const cfg = profile?.props || {};
+  const rng = mulberry32(profile?.seed ? profile.seed + 17 : 90214117);
   const staticBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
   const group = new THREE.Group();
   group.name = 'props';
@@ -135,9 +294,12 @@ export function buildProps({ scene, world, roads, terrain, spawn }) {
     flatShading: true,
   });
   const treeGeos = [treeGeometry(0), treeGeometry(1), treeGeometry(2)];
-  const TREE_TOTAL = 1900;
-  const perKind = [Math.floor(TREE_TOTAL * 0.44), Math.floor(TREE_TOTAL * 0.28), 0];
-  perKind[2] = TREE_TOTAL - perKind[0] - perKind[1];
+  const TREE_TOTAL = cfg.trees ?? 1900;
+  const weights = cfg.treeWeights || [0.44, 0.28];
+  const perKind = [Math.floor(TREE_TOTAL * weights[0]), Math.floor(TREE_TOTAL * weights[1]), 0];
+  perKind[2] = Math.max(0, TREE_TOTAL - perKind[0] - perKind[1]);
+  const tintMin = cfg.treeTint?.[0] ?? 0.78;
+  const tintMax = cfg.treeTint?.[1] ?? 1.12;
 
   const placedTrees = [];
   let attempts = 0;
@@ -163,7 +325,7 @@ export function buildProps({ scene, world, roads, terrain, spawn }) {
       }
       if (tooClose) continue;
       const s = 0.75 + rng() * 0.75;
-      list.push({ x, y, z, s, rot: rng() * Math.PI * 2, tint: 0.78 + rng() * 0.34 });
+      list.push({ x, y, z, s, rot: rng() * Math.PI * 2, tint: tintMin + (tintMax - tintMin) * rng() });
       placedTrees.push({ x, z });
     }
 
@@ -208,7 +370,7 @@ export function buildProps({ scene, world, roads, terrain, spawn }) {
     flatShading: true,
   });
   const rockGeos = [rockGeometry(11), rockGeometry(29), rockGeometry(53)];
-  const ROCK_TOTAL = 240;
+  const ROCK_TOTAL = cfg.rocks ?? 240;
   for (let kind = 0; kind < 3; kind++) {
     const count = Math.floor(ROCK_TOTAL / 3);
     const mesh = new THREE.InstancedMesh(rockGeos[kind], rockMat, count);
@@ -267,7 +429,7 @@ export function buildProps({ scene, world, roads, terrain, spawn }) {
       metalness: 0,
       vertexColors: false,
     });
-    const GRASS_TOTAL = 9000;
+    const GRASS_TOTAL = cfg.grass ?? 9000;
     const grass = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_TOTAL);
     grass.name = 'roadside-grass';
     grass.castShadow = false;
@@ -354,9 +516,11 @@ export function buildProps({ scene, world, roads, terrain, spawn }) {
       }
 
       const q = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
+      // Match the visible rail exactly. The old collider reached 27 cm below
+      // the rail, so brushing the rail felt like hitting an invisible ledge.
       world.createCollider(
-        RAPIER.ColliderDesc.cuboid(len / 2, 0.32, 0.07)
-          .setTranslation(mx, p.e + 0.62, mz)
+        RAPIER.ColliderDesc.cuboid(len / 2, 0.15, 0.06)
+          .setTranslation(mx, p.e + 0.72, mz)
           .setRotation(q)
           .setFriction(0.45),
         staticBody
@@ -417,73 +581,22 @@ export function buildProps({ scene, world, roads, terrain, spawn }) {
   }
 
   // -------------------------------------------------------------------------
-  // Hamlet at the end of one spur
+  // Buildings: a city block grid, a small hamlet, or none.
   // -------------------------------------------------------------------------
   const windowMaterials = [];
-  {
-    const spur = roads.roadAt(1) || roads.roads[1];
-    if (spur) {
-      const end = spur.samples[spur.samples.length - 1];
-      const yaw = Math.atan2(end.tz, end.tx);
-      const nx = -end.tz;
-      const nz = end.tx;
-      const wallColors = [0xc7bfae, 0xb9a98e, 0xa9b0b2, 0xcbb598, 0x9d9382];
-      const roofColors = [0x5b3f31, 0x3f4147, 0x6b3b2d, 0x474f45, 0x4a3a31];
-      const houseCount = 7;
-      for (let i = 0; i < houseCount; i++) {
-        const along = -18 - i * 21;
-        const side = i % 2 === 0 ? 1 : -1;
-        const off = 17 + (i % 3) * 6;
-        const x = end.x + end.tx * along + nx * off * side;
-        const z = end.z + end.tz * along + nz * off * side;
-        const gy = terrain.heightAt(x, z);
-        if (terrain.slopeAt(x, z, 5) > 0.3) continue;
-
-        const w = 6.4 + (i % 3) * 1.4;
-        const d = 7.6 + (i % 2) * 1.8;
-        const h = 3.2 + (i % 2) * 0.5;
-        const house = new THREE.Group();
-        house.position.set(x, gy, z);
-        house.rotation.y = yaw + (side > 0 ? 0 : Math.PI) + (i % 2 ? Math.PI : 0);
-        group.add(house);
-
-        const wallMat = new THREE.MeshStandardMaterial({ color: wallColors[i % wallColors.length], roughness: 0.88 });
-        const walls = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
-        walls.position.y = h / 2;
-        walls.castShadow = true;
-        walls.receiveShadow = true;
-        house.add(walls);
-
-        const roofMat = new THREE.MeshStandardMaterial({ color: roofColors[i % roofColors.length], roughness: 0.8 });
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.72, 2.2, 4), roofMat);
-        roof.position.y = h + 1.1;
-        roof.rotation.y = Math.PI / 4;
-        roof.scale.set(1, 1, d / w);
-        roof.castShadow = true;
-        roof.receiveShadow = true;
-        house.add(roof);
-
-        const windowMat = new THREE.MeshBasicMaterial({ color: 0x2a2a2a });
-        windowMaterials.push(windowMat);
-        for (const sx of [-1, 1]) {
-          const win = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.1), windowMat);
-          win.position.set(sx * w * 0.24, h * 0.58, d / 2 + 0.015);
-          house.add(win);
-        }
-
-        const q = { x: 0, y: Math.sin(house.rotation.y / 2), z: 0, w: Math.cos(house.rotation.y / 2) };
-        world.createCollider(
-          RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
-            .setTranslation(x, gy + h / 2, z)
-            .setRotation(q)
-            .setFriction(0.7),
-          staticBody
-        );
-        colliderCount.buildings++;
-        buildingSpots.push({ x, z, r: Math.max(w, d) * 0.75 });
-      }
-    }
+  const buildMode = cfg.buildings || 'hamlet';
+  if (buildMode === 'city') {
+    buildCityBlocks({
+      group, world, roads, terrain, spawn, staticBody,
+      windowMaterials, buildingSpots,
+    });
+  } else if (buildMode === 'hamlet') {
+    buildHamlet({
+      group, world, roads, terrain, staticBody,
+      windowMaterials, buildingSpots,
+    });
   }
+  colliderCount.buildings = buildingSpots.length;
 
   return {
     group,
@@ -497,6 +610,16 @@ export function buildProps({ scene, world, roads, terrain, spawn }) {
         if (night) m.color.setRGB(1.0, 0.78, 0.42).multiplyScalar(0.9);
         else m.color.setRGB(0.11, 0.12, 0.14);
       }
+    },
+    dispose() {
+      scene.remove(group);
+      group.traverse((o) => {
+        if (o.isMesh) {
+          o.geometry?.dispose?.();
+          if (o.material?.dispose) o.material.dispose();
+        }
+      });
+      try { world.removeRigidBody(staticBody); } catch (_) { /* already gone */ }
     },
   };
 }

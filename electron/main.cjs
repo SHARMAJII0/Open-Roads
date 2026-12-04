@@ -125,7 +125,8 @@ function createWindow(port) {
   if (process.env.OPENROADS_DEBUG === '1') extra.push('debug=1');
   if (process.env.OPENROADS_TIME) extra.push('time=' + encodeURIComponent(process.env.OPENROADS_TIME));
   if (process.env.OPENROADS_CAR) extra.push('car=' + encodeURIComponent(process.env.OPENROADS_CAR));
-  const query = (IS_CAPTURE ? ['autostart=1', ...extra] : extra).join('&');
+  const autostart = IS_CAPTURE && process.env.OPENROADS_NO_AUTOSTART !== '1';
+  const query = (autostart ? ['autostart=1', ...extra] : extra).join('&');
   mainWindow.loadURL('http://127.0.0.1:' + port + '/index.html' + (query ? '?' + query : ''));
 
   mainWindow.once('ready-to-show', () => {
@@ -176,7 +177,7 @@ function createWindow(port) {
           } catch (err) {
             log('[openroads] eval failed ' + err);
           }
-        }, Math.max(500, delay - 6000));
+        }, Number(process.env.OPENROADS_EVAL_DELAY || Math.max(500, delay - 6000)));
       }
       setTimeout(async () => {
         try {

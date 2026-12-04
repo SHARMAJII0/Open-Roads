@@ -68,7 +68,16 @@ fs.writeFileSync(path.join(release, 'package.json'), JSON.stringify(pkg, null, 2
 const readme = `OPEN ROADS
 ==========
 
-An open-world driving game built with Three.js and Rapier physics.
+My dream real-life driving game: pick a car, pick a road, and just drive through a
+world that feels alive. Four themed open worlds, live traffic, real collisions and
+visible body damage, built with Three.js and Rapier physics.
+
+MAPS
+----
+Alpine Pass     Pine forests, sweeping mountain bends and snowy peaks
+Golden Plains   Wide grassland, gentle curves and big skies
+Neon City       A city grid with intersections and night-time lights
+Dust & Dirt     Dry trails, gravel shoulders and loose surfaces
 
 CONTROLS
 --------
@@ -86,10 +95,14 @@ P               Photo mode (drag to orbit, scroll to zoom)
 Esc             Pause
 F11             Fullscreen
 
+Gamepad: left stick steers, right trigger accelerates, left trigger brakes.
+A is the handbrake.
+
 CREDITS
 -------
 Vehicle models, textures and audio recordings are reused from Slow Roads.
-New world generation, traffic, damage simulation and interface built for Open Roads.
+World generation, traffic, damage simulation, physics integration and interface
+were built for Open Roads with AI assistance.
 `;
 fs.writeFileSync(path.join(release, 'README.txt'), readme);
 
